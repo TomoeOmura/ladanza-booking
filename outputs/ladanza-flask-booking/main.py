@@ -451,7 +451,8 @@ def schedule_page():
 
 @app.get("/schedule-assets/<filename>")
 def schedule_asset(filename):
-    if filename not in {"ladanza-2026-11.png", "ladanza-2026-11.pdf"}:
+    if filename not in {"ladanza-2026-11.png", "ladanza-2026-11.pdf",
+                        "ladanza-2026-12.png", "ladanza-2026-12.pdf"}:
         return jsonify({"detail": "Not found"}), 404
     return send_from_directory(BASE / "schedule-assets", filename)
 
