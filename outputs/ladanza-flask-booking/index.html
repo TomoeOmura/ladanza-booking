@@ -17,6 +17,18 @@
     .times{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}.time{padding:12px 5px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink)}.time:disabled{opacity:.45}.badge{display:block;font-size:9px;margin-top:4px;color:#52776b}.active .badge{color:#dcebe5}.field{margin:14px 0}.field label{display:block;font-size:12px;margin:0 0 7px}.field input[type=text],.field input[type=tel]{width:100%;padding:15px;border:1px solid var(--line);border-radius:12px;background:#fff}.consent{display:flex;align-items:flex-start;gap:10px;font-size:12px;line-height:1.7}.consent input{width:20px;height:20px;flex:0 0 auto}.consent a{color:var(--green)}
     .bottom{position:fixed;left:0;right:0;bottom:0;padding:13px 18px calc(13px + env(safe-area-inset-bottom));background:#fbfaf6ef;backdrop-filter:blur(12px);border-top:1px solid #e5e4df}.bottom-inner{max-width:724px;margin:auto;display:flex;gap:10px}.next{flex:1;border:0;border-radius:14px;padding:16px;background:var(--green);color:#fff;font-weight:600;font-size:15px;text-align:center}.next:disabled{background:#aab6b1}.back{border:1px solid var(--line);border-radius:14px;padding:0 17px;background:#fff;color:var(--ink)}.hidden{display:none!important}.summary{padding:15px;border-radius:14px;background:var(--mint);font-size:13px;line-height:1.7;margin:15px 0}.message{padding:13px;border-radius:12px;background:#f7e9e6;color:var(--error);font-size:13px;line-height:1.7;margin:0 0 18px}.loading{padding:28px 0;color:#65756f}.success{text-align:center;padding:60px 10px}.success .check{width:64px;height:64px;border-radius:50%;margin:auto;background:var(--green);color:#fff;display:grid;place-items:center;font-size:27px}
     .avatar-instructor-0{background:#e5eefb;color:#3567a8}.avatar-instructor-1{background:#f8e8ef;color:#b45b7d}.avatar-instructor-2{background:#dff1e9;color:#3f8068}@media(min-width:650px){.grid{grid-template-columns:repeat(3,1fr)}.dates{grid-template-columns:repeat(5,1fr)}.shell{padding-top:36px}.panel h1{font-size:32px}}
+    .studio-note{margin:0 0 18px;border-left:3px solid var(--gold);padding:10px 13px;background:#f4f0e5;font-size:13px;line-height:1.7}
+    .studio-note a{display:inline-block;color:var(--green);font-weight:600;text-underline-offset:3px}
+    .date .starts{font-size:11px;font-variant-numeric:tabular-nums;line-height:1.5;margin:3px 0}
+    .times.sessions{grid-template-columns:1fr;gap:12px}
+    .session{position:relative;display:grid;grid-template-columns:1fr auto;gap:7px 10px;padding:15px 16px;text-align:left;background:white;cursor:pointer}
+    .session strong{font-size:16px}.session .session-time{font-size:18px;font-weight:600;letter-spacing:.01em;font-variant-numeric:tabular-nums}
+    .session .badge{font-size:12px;align-self:center;text-align:right;margin:0;font-weight:600;grid-row:1;grid-column:2}
+    .session small,.session .session-time{grid-column:1/-1;line-height:1.5}
+    .session small{display:block;font-size:13px}.session .fees{border-top:1px solid #90a99b70;padding-top:8px}
+    .session.active .badge{color:#fff}.session:disabled{opacity:.65;cursor:default}
+    #summary,#reviewBooking{white-space:pre-line;line-height:1.8}#reviewBooking{font-size:clamp(14px,4.3vw,18px)}#summary{font-size:14px}.card small{line-height:1.65}
+    @media(max-width:360px){.session{padding:12px}.session strong{font-size:14px}.session .badge{font-size:11px}.session small{font-size:12px}.date .starts{font-size:10px}}
   </style>
 </head>
 <body>
@@ -24,8 +36,8 @@
   <header><a class="brand" href="/" aria-label="予約画面の最初に戻る">La Danza<small>DANCE STUDIO</small></a><div><a class="home" href="https://la-danza.studio.site/">公式サイト</a>　<span class="step">STEP <span id="stepNo">01</span> / 04</span></div></header>
   <a class="reservation-entry" href="/reservation-lookup">このスマホの予約を確認<small>保存済みの予約は、電話番号の入力なしで開けます</small></a>
   <div class="progress"><i id="bar"></i></div><div id="trialOffer" class="summary hidden">LINE友だち追加特典：20分無料体験（お1人様1回）</div><div id="message" class="message hidden" role="alert"></div>
-  <section id="s1" class="panel"><span class="eyebrow">Choose your lesson</span><h1>ご希望のレッスンと講師を<br>お選びください</h1><p class="lead">メニューと担当講師をお選びください。</p><div id="menus" class="grid"></div><div id="instructorArea"><p class="eyebrow" style="margin-top:24px">Instructor</p><div id="teachers" class="teachers"></div></div></section>
-  <section id="s2" class="panel hidden"><span class="eyebrow">Date &amp; time</span><h1>ご希望の日時を<br>お選びください</h1><p class="lead">サロンは本日を含む62日分、その他のメニューは31日分の空き状況を表示します。日付を選ぶと、その日の予約可能な時間を確認できます。</p><div id="slotLoading" class="loading hidden">空き状況を確認しています…</div><div id="datePicker"><p class="eyebrow picker-label">1. 日付を選ぶ</p><div id="dates" class="dates"></div></div><div id="timePicker" class="hidden"><div class="slot-head"><div><p class="eyebrow picker-label">2. 時間を選ぶ</p><h2 id="selectedDate"></h2></div><button id="changeDate" class="change-date" type="button">日付を選び直す</button></div><div id="times" class="times"></div></div></section>
+  <section id="s1" class="panel"><span class="eyebrow">Choose your lesson</span><h1>ご希望のレッスンと講師を<br>お選びください</h1><p class="lead">メニューと担当講師をお選びください。</p><div class="studio-note hidden" id="studioNote"><span id="closureNotice">12月28日（月）〜1月3日（日）は年末年始のため、すべてのレッスンとイベントがお休みです。<br></span><a href="/schedule">サロン・チャーターの予定表を見る</a></div><div id="menus" class="grid"></div><div id="instructorArea"><p class="eyebrow" style="margin-top:24px">Instructor</p><div id="teachers" class="teachers"></div></div></section>
+  <section id="s2" class="panel hidden"><span class="eyebrow">Date &amp; time</span><h1>ご希望の日時を<br>お選びください</h1><p class="lead" id="dateHint"></p><div id="slotLoading" class="loading hidden">空き状況を確認しています…</div><div id="datePicker"><p class="eyebrow picker-label">1. 日付を選ぶ</p><div id="dates" class="dates"></div></div><div id="timePicker" class="hidden"><div class="slot-head"><div><p class="eyebrow picker-label">2. 時間を選ぶ</p><h2 id="selectedDate"></h2></div><button id="changeDate" class="change-date" type="button">日付を選び直す</button></div><div id="times" class="times"></div></div></section>
   <section id="s3" class="panel hidden"><span class="eyebrow">Your details</span><h1>ご連絡先を<br>お知らせください</h1><div id="summary" class="summary"></div><form id="form"><div class="field"><label for="name">お名前</label><input id="name" name="name" type="text" autocomplete="name" required maxlength="80" placeholder="山田 花子"></div><div class="field"><label for="phone">電話番号</label><input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" required maxlength="30" aria-describedby="phoneHint" placeholder="090-1234-5678"><p id="phoneHint" class="phone-hint">全角数字・ハイフン付きでも入力できます。次の画面で番号をご確認ください。</p></div><label class="consent"><input id="privacy" name="privacy_consent" type="checkbox" required><span><a href="/privacy" target="_blank" rel="noopener">個人情報の取り扱い</a>を確認し、予約に必要な情報をLa Danzaが利用することに同意します。</span></label></form></section>
   <section id="s4" class="panel hidden"><h1>この内容で予約します</h1><p class="lead">お名前・電話番号・日時に間違いがないか、ご確認ください。</p><dl class="review-list"><dt>お名前</dt><dd id="reviewName"></dd><dt>電話番号</dt><dd id="reviewPhone"></dd><dt>ご予約内容</dt><dd id="reviewBooking"></dd></dl><p class="booking-note">ご予約後、このブラウザに確認リンクを保存します。共用端末では、ご利用後に予約一覧から保存情報を外してください。</p></section>
   <section id="success" class="success hidden"><div class="check">✓</div><h1>ご予約が完了しました</h1><p id="reservationNo" style="font-weight:600"></p><p id="doneText" class="lead"></p><a id="cancelLink" class="next" style="display:block;text-decoration:none">予約内容を確認・キャンセルする</a><p id="savedNotice" class="booking-note" role="status"></p><a class="link-action" href="/reservation-lookup">このスマホの予約一覧を開く</a><button id="copyLink" class="link-action" type="button">確認リンクをコピーして保管</button><input id="linkField" class="link-field" type="text" readonly hidden aria-label="ご自身で保管する確認リンク"><p id="copyMessage" class="booking-note" role="status"></p><p class="booking-note">リンクを開いた方は予約の確認・キャンセルができます。他の方へ共有しないでください。</p></section>
@@ -40,19 +52,120 @@ const menuLabels={'チャーター 30分':'チャーター','テーマパーク�
 const teachers=['大村 尊','大村 友恵','廣瀬 裕貴'];
 const requestKey=crypto.randomUUID?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
 let state={step:1,menu:null,teacher:null,slot:null,slots:[]};
-const $=s=>document.querySelector(s),parseDate=s=>new Date(s.length===10?s+'T00:00:00+09:00':s),fmt=d=>new Intl.DateTimeFormat('ja-JP',{month:'long',day:'numeric',weekday:'short'}).format(d),weekday=d=>new Intl.DateTimeFormat('ja-JP',{weekday:'short'}).format(d);
+const $=s=>document.querySelector(s),parseDate=s=>new Date(s.length===10?s+'T00:00:00+09:00':s);
+const localDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo'});
+const fmt=d=>new Intl.DateTimeFormat('ja-JP',{month:'long',day:'numeric',weekday:'short',timeZone:'Asia/Tokyo'}).format(d);
+const weekday=d=>new Intl.DateTimeFormat('ja-JP',{weekday:'short',timeZone:'Asia/Tokyo'}).format(d);
+const today=localDate.format(new Date());
+$('#studioNote').classList.remove('hidden');
+$('#closureNotice').classList.toggle('hidden',today>'2027-01-03');
+const charterInfo=today<='2027-01-18'?(today<='2027-01-07'?'1/7 夜・定員6名<br>':'')+'1/18 昼・定員10名':'毎月第1木曜日<br>定員6名・残席表示';
 const showMessage=text=>{$('#message').textContent=text;$('#message').classList.toggle('hidden',!text)};
-$('#menus').innerHTML=menus.map(m=>`<button type="button" class="card" data-menu="${m}" aria-pressed="false"><strong>${menuLabels[m]||m}</strong><small>${m==='社会人サークル 60分'?'第2・第4水曜 19:30〜20:30<br>初回1,000円／通常1,500円<br>定員10名':m==='サロン'?'定員10名・残席表示':m==='チャーター 30分'?'毎月第1木曜日<br>定員6名・残席表示':m==='テーマパークダンス 60分'?'60分・定員15名・残席表示':'担当講師を選択'}</small></button>`).join('');
+$('#menus').innerHTML=menus.map(m=>`<button type="button" class="card" data-menu="${m}" aria-pressed="false"><strong>${menuLabels[m]||m}</strong><small>${m==='社会人サークル 60分'?'第2・第4水曜 19:30〜20:30<br>初回1,000円／通常1,500円<br>定員10名':m==='サロン'?'昼・夜サロン<br>定員10名・残席表示':m==='チャーター 30分'?charterInfo:m==='テーマパークダンス 60分'?'60分・定員15名・残席表示':'担当講師を選択'}</small></button>`).join('');
 $('#teachers').innerHTML=teachers.map((t,i)=>`<button type="button" class="teacher" data-teacher="${t}" aria-pressed="false"><span class="avatar avatar-instructor-${i}">${t[0]}</span><strong>${t}</strong></button>`).join('');
 if(trialOffer){const trialButton=$('[data-menu="無料体験 20分"]');$('#trialOffer').classList.remove('hidden');chooseMenu('無料体験 20分');select('[data-menu]',trialButton);update()}
 document.addEventListener('click',e=>{const b=e.target.closest('[data-menu],[data-teacher],[data-slot],[data-date]');if(!b)return;if(b.dataset.menu){chooseMenu(b.dataset.menu);select('[data-menu]',b)}if(b.dataset.teacher){state.teacher=b.dataset.teacher;state.slot=null;select('[data-teacher]',b)}if(b.dataset.date){state.slot=null;showTimeSelection(b.dataset.date);select('[data-date]',b)}if(b.dataset.slot){state.slot=state.slots.find(x=>String(x.id)===b.dataset.slot);select('[data-slot]',b)}update()});
 function chooseMenu(menu){const wasGroup=groupMenus.has(state.menu);state.menu=menu;state.slot=null;if(groupMenus.has(menu)){state.teacher='スタジオ主催';$('#instructorArea').classList.add('hidden');document.querySelectorAll('[data-teacher]').forEach(x=>{x.classList.remove('active');x.setAttribute('aria-pressed','false')})}else{$('#instructorArea').classList.remove('hidden');if(wasGroup)state.teacher=null}}
 function select(q,b){document.querySelectorAll(q).forEach(x=>{x.classList.remove('active');x.setAttribute('aria-pressed','false')});b.classList.add('active');b.setAttribute('aria-pressed','true')}
 function update(){if(state.step===1)$('#next').disabled=!(state.menu&&state.teacher);if(state.step===2)$('#next').disabled=!state.slot}
-async function loadSlots(){state.slot=null;state.slots=[];showMessage('');$('#dates').innerHTML='';$('#times').innerHTML='';$('#datePicker').classList.remove('hidden');$('#timePicker').classList.add('hidden');$('#slotLoading').classList.remove('hidden');$('#next').disabled=true;const q=new URLSearchParams({menu:state.menu,instructor:state.teacher,days:state.menu==='サロン'?'62':'31'});try{const r=await fetch('/api/slots?'+q);const body=await r.json().catch(()=>({}));if(!r.ok)throw new Error(body.detail||'空き状況を取得できませんでした');state.slots=body;const days=[...new Set(state.slots.map(s=>s.starts_at.slice(0,10)))];$('#dates').innerHTML=days.length?days.map(d=>{const available=state.slots.some(s=>s.starts_at.startsWith(d)&&s.available);return `<button type="button" class="date" data-date="${d}" ${available?'':'disabled'} aria-pressed="false"><small>${weekday(parseDate(d))}</small><b>${parseDate(d).getMonth()+1}/${parseDate(d).getDate()}</b><small>${available?'空きあり':'空きなし'}</small></button>`}).join(''):'<p class="lead">現在ご予約可能な枠はありません。</p>'}catch(e){showMessage(e.message+'。架空の空き枠は表示していません。時間をおいて再度お試しください。')}finally{$('#slotLoading').classList.add('hidden')}}
-function showTimeSelection(day){const list=state.slots.filter(s=>s.starts_at.startsWith(day));$('#selectedDate').textContent=fmt(parseDate(day));$('#times').innerHTML=list.map(s=>`<button type="button" class="time" data-slot="${s.id}" ${s.available?'':'disabled'} aria-pressed="false">${s.starts_at.slice(11,16)}〜<span class="badge">${s.available?(s.capacity>1?'残り'+s.remaining+'名':'予約可能'):'満員・受付終了'}</span></button>`).join('');$('#datePicker').classList.add('hidden');$('#timePicker').classList.remove('hidden')}
+let slotRequest=0;
+function bookingWindow(){
+  if(state.menu==='サロン')return 62;
+  if(state.menu==='社会人サークル 60分'){
+    const throughJanuary=Math.round((Date.parse('2027-02-01')-Date.parse(localDate.format(new Date())))/86400000);
+    return Math.min(62,Math.max(31,throughJanuary));
+  }
+  return 31;
+}
+function textNode(tag,content,cls){
+  const element=document.createElement(tag);
+  if(cls)element.className=cls;
+  element.textContent=content;
+  return element;
+}
+function timeRange(s){
+  const end=new Date(Date.parse(s.starts_at)+s.duration_minutes*60000);
+  return s.starts_at.slice(11,16)+'〜'+new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hour12:false}).format(end);
+}
+function sessionLines(s){
+  const info=s.session;
+  return [info.attendants&&'担当　'+info.attendants,info.fee,info.note].filter(Boolean);
+}
+function showDates(){
+  const groups=new Map();
+  for(const slot of state.slots){
+    const day=slot.starts_at.slice(0,10);
+    if(!groups.has(day))groups.set(day,[]);
+    groups.get(day).push(slot);
+  }
+  const dates=$('#dates');
+  if(!groups.size)dates.append(textNode('p','現在ご予約可能な枠はありません。','lead'));
+  for(const [day,items] of groups){
+    const available=items.some(s=>s.available);
+    const option=textNode('button','','date');
+    option.type='button';option.dataset.date=day;option.disabled=!available;
+    option.setAttribute('aria-pressed','false');
+    option.append(textNode('small',weekday(parseDate(day))),textNode('b',Number(day.slice(5,7))+'/'+Number(day.slice(8))));
+    if(items.every(s=>s.session)){
+      option.append(textNode('small',items.map(s=>s.starts_at.slice(11,16)).join('・'),'starts'));
+    }
+    option.append(textNode('small',available?'空きあり':'空きなし'));
+    dates.append(option);
+  }
+}
+async function loadSlots(){
+  const request=++slotRequest;
+  state.slot=null;state.slots=[];showMessage('');
+  $('#dates').replaceChildren();$('#times').replaceChildren();
+  $('#datePicker').classList.remove('hidden');$('#timePicker').classList.add('hidden');
+  $('#slotLoading').classList.remove('hidden');$('#next').disabled=true;
+  const days=bookingWindow();
+  const caption=state.menu==='サロン'&&today<='2027-01-18'?(today<='2027-01-04'?'1月4日は夜のみ開催します。':'')+'1月18日のランチは「チャーター」からご予約ください。':'日付を選ぶと予約できる時間が表示されます。';
+  $('#dateHint').textContent=(menuLabels[state.menu]||state.menu)+'｜本日から'+days+'日分　'+caption;
+  const q=new URLSearchParams({menu:state.menu,instructor:state.teacher,days});
+  try{
+    const r=await fetch('/api/slots?'+q,{cache:'no-store'});
+    const body=await r.json().catch(()=>({}));
+    if(request!==slotRequest)return;
+    if(!r.ok)throw new Error(body.detail||'空き状況を取得できませんでした');
+    state.slots=body;showDates();
+  }catch(e){
+    if(request===slotRequest)showMessage(e.message+'。架空の空き枠は表示していません。時間をおいて再度お試しください。');
+  }finally{
+    if(request===slotRequest)$('#slotLoading').classList.add('hidden');
+  }
+}
+function showTimeSelection(day){
+  const list=state.slots.filter(s=>s.starts_at.startsWith(day)),times=$('#times');
+  $('#selectedDate').textContent=fmt(parseDate(day));
+  times.replaceChildren();times.classList.toggle('sessions',list.some(s=>s.session));
+  for(const s of list){
+    const button=textNode('button','','time');
+    button.type='button';button.dataset.slot=s.id;button.disabled=!s.available;
+    button.setAttribute('aria-pressed','false');
+    if(s.session){
+      button.classList.add('session');
+      button.append(textNode('strong',s.session.title),textNode('span',timeRange(s),'session-time'));
+      for(const line of sessionLines(s))button.append(textNode('small',line,line===s.session.fee?'fees':''));
+    }else button.append(document.createTextNode(s.starts_at.slice(11,16)+'〜'));
+    const seats='残り'+s.remaining+'名'+(s.session?'／定員'+s.capacity+'名':'');
+    button.append(textNode('span',s.available?(s.capacity>1?seats:'予約可能'):'満員・受付終了','badge'));
+    times.append(button);
+  }
+  $('#datePicker').classList.add('hidden');$('#timePicker').classList.remove('hidden');
+  $('#timePicker').scrollIntoView?.({block:'nearest'});
+}
+function bookingSummary(){
+  const s=state.slot;
+  if(s.session){
+    const lines=sessionLines(s).map(line=>line.replace('入場料　','入場料\n').replace(' ／ ','\n'));
+    return [s.session.title,fmt(parseDate(s.starts_at))+' '+timeRange(s),...lines].join('\n');
+  }
+  const clock=state.menu==='社会人サークル 60分'?timeRange(s)+'｜初回1,000円／通常1,500円':s.starts_at.slice(11,16);
+  return `${menuLabels[state.menu]||state.menu}｜${state.teacher}｜${fmt(parseDate(s.starts_at))} ${clock}`;
+}
 $('#changeDate').onclick=()=>{state.slot=null;$('#times').innerHTML='';$('#timePicker').classList.add('hidden');$('#datePicker').classList.remove('hidden');document.querySelectorAll('[data-date]').forEach(x=>{x.classList.remove('active');x.setAttribute('aria-pressed','false')});update()};
-function go(n){showMessage('');state.step=n;['s1','s2','s3','s4'].forEach((id,i)=>$('#'+id).classList.toggle('hidden',i!==n-1));$('#stepNo').textContent='0'+n;$('#bar').style.width=(n/4*100)+'%';$('#back').classList.toggle('hidden',n===1);$('#next').textContent=n===1?'日時を選ぶ':n===2?'お客様情報へ':n===3?'入力内容を確認する':'予約を確定する';if(n===1)update();if(n===2)loadSlots();if(n===3){$('#summary').textContent=`${menuLabels[state.menu]||state.menu}｜${state.teacher}｜${fmt(parseDate(state.slot.starts_at))} ${state.slot.starts_at.slice(11,16)}${state.menu==='社会人サークル 60分'?'〜'+new Intl.DateTimeFormat('ja-JP',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Tokyo'}).format(new Date(new Date(state.slot.starts_at).getTime()+state.slot.duration_minutes*60000))+'｜初回1,000円／通常1,500円':''}`;$('#next').disabled=false}if(n===4){$('#reviewName').textContent=$('#name').value.trim();$('#reviewPhone').textContent=$('#phone').value;$('#reviewBooking').textContent=$('#summary').textContent;$('#next').disabled=false}}
+function go(n){showMessage('');state.step=n;['s1','s2','s3','s4'].forEach((id,i)=>$('#'+id).classList.toggle('hidden',i!==n-1));$('#stepNo').textContent='0'+n;$('#bar').style.width=(n/4*100)+'%';$('#back').classList.toggle('hidden',n===1);$('#next').textContent=n===1?'日時を選ぶ':n===2?'お客様情報へ':n===3?'入力内容を確認する':'予約を確定する';if(n===1)update();if(n===2)loadSlots();if(n===3){$('#summary').textContent=bookingSummary();$('#next').disabled=false}if(n===4){$('#reviewName').textContent=$('#name').value.trim();$('#reviewPhone').textContent=$('#phone').value;$('#reviewBooking').textContent=$('#summary').textContent;$('#next').disabled=false}}
 $('#next').onclick=async()=>{if(state.step<3)return go(state.step+1);if(state.step===3){$('#phone').value=LaDanzaReservations.normalizePhone($('#phone').value);$('#phone').setCustomValidity(LaDanzaReservations.validPhone($('#phone').value)?'':'電話番号を10桁または11桁の数字で入力してください。');if(!$('#form').reportValidity())return;return go(4)}$('#next').disabled=true;$('#back').disabled=true;$('#next').textContent='予約しています…';showMessage('');const data=Object.fromEntries(new FormData($('#form')));data.privacy_consent=$('#privacy').checked;data.request_key=requestKey;data.source=source;data.starts_at=state.slot.starts_at;data.menu=state.menu;data.instructor=state.teacher;try{const r=await fetch('/api/bookings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const body=await r.json().catch(()=>({}));if(!r.ok)throw new Error(body.detail||'予約できませんでした');$('#s4').classList.add('hidden');$('#success').classList.remove('hidden');$('#bottom').classList.add('hidden');$('#reservationNo').textContent='予約番号: '+body.reservation_number;$('#doneText').textContent=`${fmt(parseDate(body.starts_at))} ${body.starts_at.slice(11,16)} にお待ちしています。`;$('#cancelLink').href=body.reservation_url;const token=LaDanzaReservations.tokenFromUrl(body.reservation_url);const saved=token&&LaDanzaReservations.remember({token,reservation_number:body.reservation_number,starts_at:body.starts_at});$('#savedNotice').textContent=saved?'このブラウザに保存しました。次回は「このスマホの予約を確認」から開けます。':'予約は完了していますが、このブラウザに保存できませんでした。下のボタンで確認リンクを必ず保管してください。';$('#savedNotice').classList.toggle('warning',!saved)}catch(e){showMessage(e.message);$('#back').disabled=false;$('#next').disabled=false;$('#next').textContent='予約を確定する'}};
 $('#back').onclick=()=>go(state.step-1);
 $('#phone').oninput=()=>$('#phone').setCustomValidity('');

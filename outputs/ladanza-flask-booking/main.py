@@ -18,6 +18,10 @@ from flask import Flask, jsonify, request, send_from_directory
 
 from line_notification import send_line_admin_notification
 import ticket_integration
+from studio_sessions import (
+    CLOSED_DATES, JANUARY, LAST_PUBLISHED_DAY, LUNCH_DAY, PUBLISHED,
+    published_settings, session_details,
+)
 from google_calendar import (
     calendar_for,
     cancel_booking_event,
@@ -306,8 +310,28 @@ def clock(value: str) -> time:
 
 
 def schedule_labels(target: date, settings: dict, resource: str) -> list[str]:
-    """Apply the charter's monthly limit before any individual date settings."""
-    if resource == "チャーター" and (target.weekday() != 3 or target.day > 7):
+    """Apply the studio calendar before checking the selected instructor."""
+    if target in CLOSED_DATES:
+        return []
+    labels = resource_labels(target, settings, resource)
+    if resource not in PRIVATE_INSTRUCTORS or (target.year, target.month) != JANUARY:
+        return labels
+    # Remove occupied half-hours even if nobody has registered for a session yet.
+    # slot_window_enabled also checks every part of a 60-minute lesson.
+    blocked = set()
+    for name in ("サロン", "チャーター"):
+        row = PUBLISHED[name].get(target)
+        if not row:
+            continue
+        for label in resource_labels(target, settings, name):
+            start = datetime.combine(target, clock(label), JST)
+            for offset in range(0, row[1], 30):
+                blocked.add((start + timedelta(minutes=offset)).strftime("%H:%M"))
+    return [label for label in labels if label not in blocked]
+
+
+def resource_labels(target: date, settings: dict, resource: str) -> list[str]:
+    if resource == "チャーター" and target != LUNCH_DAY and (target.weekday() != 3 or target.day > 7):
         return []
     if resource == "社会人サークル" and target < date(2026, 10, 14):
         return []
@@ -320,6 +344,9 @@ def schedule_labels(target: date, settings: dict, resource: str) -> list[str]:
         return ["13:00", "13:30", "14:00", "14:30", "19:00", "19:30", "20:00", "20:30"]
     if target.isoformat() in overrides:
         return overrides[target.isoformat()]
+    if (target.year, target.month) == JANUARY and resource in PUBLISHED:
+        row = PUBLISHED[resource].get(target)
+        return list(row[0]) if row else []
     if resource == "社会人サークル" and (target.weekday() != 2 or (target.day - 1) // 7 + 1 not in (2, 4)):
         return []
     weeks = settings.get("recurrence_rules", {}).get(resource, {}).get(str(target.weekday()))
@@ -335,7 +362,7 @@ def slot_window_enabled(start: datetime, duration: int, settings: dict, instruct
                          datetime(2026, 11, 30, 13, tzinfo=JST),
                          datetime(2026, 11, 30, 15, tzinfo=JST))):
         return False
-    if instructor in {"テーマパークダンス", "社会人サークル"}:
+    if instructor in {"テーマパークダンス", "社会人サークル"} or start.date() in PUBLISHED.get(instructor, {}):
         enabled = set(schedule_labels(start.date(), settings, instructor))
         return start.strftime("%H:%M") in enabled
     cursor, end = start, start + timedelta(minutes=duration)
@@ -347,15 +374,19 @@ def slot_window_enabled(start: datetime, duration: int, settings: dict, instruct
     return True
 
 
-def salon_session_duration(menu_name: str, start: datetime, configured_duration: int) -> int:
-    """Dec 21 salon reservations represent the entire two-hour session."""
-    if menu_name == "サロン" and start.date() == date(2026, 12, 21):
-        return 120
-    return configured_duration
+def session_limits(resource: str, day: date, menu: dict) -> tuple[int, int]:
+    """Use the same duration and seat limit for display, booking and admin."""
+    row = PUBLISHED.get(resource, {}).get(day)
+    if row:
+        return row[1], row[2]
+    if resource == "サロン" and day == date(2026, 12, 21):
+        return 120, int(menu["capacity"])
+    return int(menu["duration"]), int(menu["capacity"])
 
 
 def valid_business_start(start: datetime, duration: int, settings: dict, instructor: str) -> bool:
-    return start.second == 0 and start.minute in (0, 30) and slot_window_enabled(start, duration, settings, instructor)
+    return (start.second == start.microsecond == 0 and start.minute in (0, 30)
+            and slot_window_enabled(start, duration, settings, instructor))
 
 
 def admin_required() -> bool:
@@ -478,11 +509,15 @@ def slots():
     if (is_group and instructor != GROUP_INSTRUCTOR) or (not is_group and instructor == GROUP_INSTRUCTOR):
         return jsonify({"detail": "メニューと講師の組み合わせが正しくありません"}), 400
     schedule = schedule_resource(menu_name, instructor)
+    now = datetime.now(JST)
+    max_days = 62 if menu_name == "サロン" else 31
+    if schedule == "社会人サークル":
+        # Include the published January 27 meeting without opening later months early.
+        max_days = min(62, max(31, (LAST_PUBLISHED_DAY - now.date()).days + 1))
     try:
-        days = min(max(int(request.args.get("days", 31)), 1), 62 if menu_name == "サロン" else 31)
+        days = min(max(int(request.args.get("days", 31)), 1), max_days)
     except ValueError:
         return jsonify({"detail": "表示日数が正しくありません"}), 400
-    now = datetime.now(JST)
     opening, closing_time = time(10, 0), time(22, 0)
     range_start = datetime.combine(now.date(), opening, JST)
     range_end = datetime.combine(now.date() + timedelta(days=days), closing_time, JST)
@@ -496,22 +531,23 @@ def slots():
         target = now.date() + timedelta(days=offset)
         closing = datetime.combine(target, closing_time, JST)
         labels = schedule_labels(target, settings, schedule)
+        duration, capacity = session_limits(schedule, target, menu)
         for label in labels:
             if menu_name == "サロン" and target == date(2026, 12, 21) and label not in {"13:00", "19:00"}:
                 continue
             cursor = datetime.combine(target, clock(label), JST)
-            duration = salon_session_duration(menu_name, cursor, menu["duration"])
             end = cursor + timedelta(minutes=duration)
             if end > closing or not slot_window_enabled(cursor, duration, settings, schedule):
                 continue
             matching = [event for event in events if is_group and matching_group_event(event, menu_name, instructor, cursor)]
             blocked = any(event_blocks(event, instructor, cursor, end, menu_name if is_group else None) for event in events)
             booked = len(matching) if is_group else (1 if blocked else 0)
-            available = cursor > now and not blocked and booked < int(menu["capacity"])
+            available = cursor > now and not blocked and booked < capacity
+            details = session_details(schedule, target, label)
             result.append({"id": slot_id, "instructor": instructor, "starts_at": cursor.isoformat(),
-                           "duration_minutes": duration, "capacity": menu["capacity"],
-                           "booked": booked, "remaining": max(int(menu["capacity"]) - booked, 0),
-                           "available": available})
+                           "duration_minutes": duration, "capacity": capacity,
+                           "booked": booked, "remaining": max(capacity - booked, 0),
+                           "available": available, **({"session": details} if details else {})})
             slot_id += 1
     return jsonify(result)
 
@@ -548,7 +584,9 @@ def book():
         start = parse_start(payload["starts_at"])
     except (TypeError, ValueError):
         return jsonify({"detail": "日時が正しくありません"}), 400
-    duration = salon_session_duration(str(payload["menu"]), start, menu["duration"])
+    duration, capacity = session_limits(schedule, start.date(), menu)
+    if start.date() in CLOSED_DATES:
+        return jsonify({"detail": "12月28日〜1月3日は年末年始のお休みです。別の日をお選びください。"}), 400
     if payload["menu"] == "サロン" and start.date() == date(2026, 12, 21) and start.strftime("%H:%M") not in {"13:00", "19:00"}:
         return jsonify({"detail": "この日のサロンは13時と19時の2枠のみです"}), 400
     end = start + timedelta(minutes=duration)
@@ -580,11 +618,11 @@ def book():
         matching = [event for event in events if is_group and matching_group_event(event, payload["menu"], instructor, start)]
         if any(event_blocks(event, instructor, start, end, payload["menu"] if is_group else None) for event in events):
             return jsonify({"detail": "この講師は同じ時間帯に別の予約があります"}), 409
-        if is_group and len(matching) >= int(menu["capacity"]):
+        if is_group and len(matching) >= capacity:
             return jsonify({"detail": "この回は満員です"}), 409
         consent_at = datetime.now(JST).isoformat()
         event_payload = {"menu": payload["menu"], "instructor": instructor, "name": name,
-                         "phone": phone, "capacity": menu["capacity"],
+                         "phone": phone, "capacity": capacity,
                          "duration": duration, "booking_id": reservation_number(event_id),
                          "request_key_hash": request_hash, "token_hash": token_digest(token),
                          "phone_hash": phone_hash,
@@ -605,7 +643,7 @@ def book():
             send_line_admin_notification(
                 name=name,
                 phone=phone,
-                menu=str(payload["menu"]),
+                menu=session_details(schedule, start.date(), start.strftime("%H:%M")).get("title", str(payload["menu"])),
                 starts_at=start,
                 instructor=instructor,
                 participants=event_private(created).get("participants"),
@@ -631,7 +669,7 @@ def admin_settings_get():
         return jsonify({"detail": "認証に失敗しました"}), 401
     try:
         settings = get_settings(force=True)
-        return jsonify({**settings, "revision": settings_revision(settings)})
+        return jsonify({**settings, "revision": settings_revision(settings), "published": published_settings()})
     except Exception:
         app.logger.exception("Calendar-backed settings lookup failed")
         return jsonify({"detail": "設定を取得できませんでした"}), 503
@@ -698,12 +736,12 @@ def admin_availability(target: date, settings: dict, events: list[dict], now: da
         instructor = GROUP_INSTRUCTOR if group_menu else resource
         menu = settings["menus"][group_menu or "個人レッスン 30分"]
         labels = schedule_labels(target, settings, resource)
+        duration, capacity = session_limits(resource, target, menu)
         free = []
         for label in labels:
             if group_menu == "サロン" and target == date(2026, 12, 21) and label not in {"13:00", "19:00"}:
                 continue
             start = datetime.combine(target, clock(label), JST)
-            duration = salon_session_duration(group_menu or "個人レッスン 30分", start, menu["duration"])
             end = start + timedelta(minutes=duration)
             if start <= now or end > datetime.combine(target, time(22), JST):
                 continue
@@ -711,8 +749,8 @@ def admin_availability(target: date, settings: dict, events: list[dict], now: da
                 continue
             booked = sum(matching_group_event(event, group_menu, instructor, start) for event in events) if group_menu else 0
             blocked = any(event_blocks(event, instructor, start, end, group_menu) for event in events)
-            if not blocked and booked < menu["capacity"]:
-                free.append({"start": label, "end": end.strftime("%H:%M"), "remaining": menu["capacity"] - booked})
+            if not blocked and booked < capacity:
+                free.append({"start": label, "end": end.strftime("%H:%M"), "remaining": capacity - booked})
         status = "available" if free else "closed" if not labels else "ended" if target < now.date() else "unavailable"
         result.append({"resource": resource, "status": status, "group": bool(group_menu), "slots": free})
     return result
@@ -862,7 +900,7 @@ def admin_settings_put():
     except Exception:
         app.logger.exception("Calendar-backed settings update failed")
         return jsonify({"detail": "設定を保存できませんでした"}), 503
-    return jsonify({**clean, "revision": settings_revision(clean)})
+    return jsonify({**clean, "revision": settings_revision(clean), "published": published_settings()})
 
 
 @app.get("/api/admin/calendar-status")

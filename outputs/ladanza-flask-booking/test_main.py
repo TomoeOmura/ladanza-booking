@@ -17,6 +17,7 @@ import line_notification  # noqa: E402
 JST = ZoneInfo("Asia/Tokyo")
 
 
+# Phone fixtures use a non-dialable 000 prefix and synthetic test contacts.
 class BookingApiTests(unittest.TestCase):
     def setUp(self):
         self.events = {}
@@ -105,39 +106,40 @@ class BookingApiTests(unittest.TestCase):
 
     def _future_start(self, hour=10, minute=0):
         target = datetime.now(JST).date() + timedelta(days=1)
-        while target.weekday() == 6:
+        # Generic tests use normal business days outside the published holidays.
+        while target.weekday() == 6 or target in main.CLOSED_DATES:
             target += timedelta(days=1)
         return datetime(target.year, target.month, target.day, hour, minute, tzinfo=JST).isoformat()
 
     def _payload(self, *, instructor="大村 尊", menu="個人レッスン 30分", request_key=None, start=None,
-                 phone="070-3148-7791", source="website", participants=None):
+                 phone="000-0000-0001", source="website", participants=None):
         return {"menu": menu, "instructor": instructor, "starts_at": start or self._future_start(),
                 "name": "予約 テスト", "phone": phone,
                 "privacy_consent": True, "source": source, "participants": participants,
                 "request_key": request_key or f"request-key-{os.urandom(16).hex()}"}
 
     def test_fullwidth_phone_and_separators_work_for_booking_and_lookup(self):
-        created = self.client.post("/api/bookings", json=self._payload(phone="０９０（１２３４）５６７８")).get_json()
-        found = self.client.post("/api/reservations/lookup-all", json={"contact": "０９０－１２３４－５６７８"})
+        created = self.client.post("/api/bookings", json=self._payload(phone="０００（００００）０００２")).get_json()
+        found = self.client.post("/api/reservations/lookup-all", json={"contact": "０００－００００－０００２"})
         self.assertEqual(found.status_code, 200)
         self.assertEqual(found.get_json()["bookings"][0]["reservation_number"], created["reservation_number"])
-        invalid = self.client.post("/api/bookings", json=self._payload(phone="090a12345678", instructor="大村 友恵"))
+        invalid = self.client.post("/api/bookings", json=self._payload(phone="000a00000002", instructor="大村 友恵"))
         self.assertEqual(invalid.status_code, 400)
 
     def test_typo_does_not_block_saved_link_and_admin_can_recover(self):
-        created = self.client.post("/api/bookings", json=self._payload(phone="09012345679")).get_json()
+        created = self.client.post("/api/bookings", json=self._payload(phone="00000000003")).get_json()
         original_token = parse_qs(urlparse(created["reservation_url"]).query)["token"][0]
         self.assertEqual(self.client.get("/api/reservations/" + original_token).status_code, 200)
-        self.assertEqual(self.client.post("/api/reservations/lookup-all", json={"contact": "09012345678"}).status_code, 404)
+        self.assertEqual(self.client.post("/api/reservations/lookup-all", json={"contact": "00000000002"}).status_code, 404)
         url = "/api/admin/bookings/" + created["id"] + "/recovery"
         headers = {"X-Admin-Token": os.environ["ADMIN_TOKEN"]}
         before = deepcopy(self.events[created["id"]])
         self.assertEqual(self.client.get(url).status_code, 401)
-        self.assertEqual(self.client.post(url, json={"phone": "09012345678"}).status_code, 401)
+        self.assertEqual(self.client.post(url, json={"phone": "00000000002"}).status_code, 401)
         info = self.client.get(url, headers=headers)
         self.assertEqual(info.status_code, 200)
         self.assertIn("no-store", info.headers["Cache-Control"])
-        payload = {"phone": "０９０－１２３４－５６７８", "revision": info.get_json()["revision"], "identity_confirmed": True}
+        payload = {"phone": "０００－００００－０００２", "revision": info.get_json()["revision"], "identity_confirmed": True}
         response = self.client.post(url, headers=headers, json=payload)
         self.assertEqual(response.status_code, 200)
         recovery_token = parse_qs(urlparse(response.get_json()["reservation_url"]).query)["token"][0]
@@ -146,9 +148,9 @@ class BookingApiTests(unittest.TestCase):
             self.assertEqual(detail.status_code, 200)
             self.assertIn("no-store", detail.headers["Cache-Control"])
             self.assertEqual(detail.get_json()["reservation_number"], created["reservation_number"])
-        found = self.client.post("/api/reservations/lookup-all", json={"contact": "09012345678"})
+        found = self.client.post("/api/reservations/lookup-all", json={"contact": "00000000002"})
         self.assertEqual(found.status_code, 200)
-        self.assertEqual(self.client.post("/api/reservations/lookup-all", json={"contact": "09012345679"}).status_code, 404)
+        self.assertEqual(self.client.post("/api/reservations/lookup-all", json={"contact": "00000000003"}).status_code, 404)
         after = self.events[created["id"]]
         for key in ("id", "summary", "start", "end"):
             self.assertEqual(before[key], after[key])
@@ -167,11 +169,11 @@ class BookingApiTests(unittest.TestCase):
         created = self.client.post("/api/bookings", json=self._payload()).get_json()
         url = "/api/admin/bookings/" + created["id"] + "/recovery"
         headers = {"X-Admin-Token": os.environ["ADMIN_TOKEN"]}
-        payload = {"phone": "09012345678", "revision": "revision-1"}
+        payload = {"phone": "00000000002", "revision": "revision-1"}
         self.assertEqual(self.client.post(url, headers=headers, json=payload).status_code, 400)
-        payload.update(identity_confirmed=True, phone="090invalid12345678")
+        payload.update(identity_confirmed=True, phone="000invalid00000002")
         self.assertEqual(self.client.post(url, headers=headers, json=payload).status_code, 400)
-        payload["phone"] = "09012345678"
+        payload["phone"] = "00000000002"
         self._cancel_event(None, self.events[created["id"]])
         result = self.client.post(url, headers=headers, json=payload)
         token = parse_qs(urlparse(result.get_json()["reservation_url"]).query)["token"][0]
@@ -186,7 +188,7 @@ class BookingApiTests(unittest.TestCase):
         created = self.client.post("/api/bookings", json=self._payload()).get_json()
         url = "/api/admin/bookings/" + created["id"] + "/recovery"
         headers = {"X-Admin-Token": os.environ["ADMIN_TOKEN"]}
-        payload = {"phone": "09012345678", "revision": "revision-1", "identity_confirmed": True}
+        payload = {"phone": "00000000002", "revision": "revision-1", "identity_confirmed": True}
         for failure, status in [(RuntimeError("unavailable"), 503), (HttpError(Response({"status": 412}), b"conflict"), 409)]:
             with patch.object(main, "update_booking_contact", side_effect=failure):
                 result = self.client.post(url, headers=headers, json=payload)
@@ -242,7 +244,7 @@ class BookingApiTests(unittest.TestCase):
         }), patch.object(line_notification, "urlopen", return_value=response) as urlopen:
             sent = line_notification.send_line_admin_notification(
                 name="予約 テスト",
-                phone="07031487791",
+                phone="00000000001",
                 menu="サロン",
                 starts_at=starts_at,
                 instructor="スタジオ主催",
@@ -255,7 +257,7 @@ class BookingApiTests(unittest.TestCase):
         body = json.loads(request.data.decode("utf-8"))
         message = body["messages"][0]["text"]
         for expected in (
-            "新規予約", "予約 テスト", "07031487791", "サロン",
+            "新規予約", "予約 テスト", "00000000001", "サロン",
             "2030年01月07日 14:30", "スタジオ主催", "参加人数: 3名", "LD-1234ABCD",
         ):
             self.assertIn(expected, message)
@@ -334,7 +336,7 @@ class BookingApiTests(unittest.TestCase):
         self.assertEqual(repeated.status_code, 409)
         self.assertIn("お1人様1回", repeated.get_json()["detail"])
         other_phone = self.client.post("/api/bookings", json=self._payload(
-            menu="無料体験 20分", start=self._future_start(11), phone="070-9999-9999"))
+            menu="無料体験 20分", start=self._future_start(11), phone="000-0000-0004"))
         self.assertEqual(other_phone.status_code, 201)
 
     def test_same_instructor_is_blocked_but_different_instructor_is_allowed(self):
@@ -361,7 +363,10 @@ class BookingApiTests(unittest.TestCase):
     def test_group_capacity_is_enforced(self):
         self.saved_settings["menus"]["サロン"]["capacity"] = 2
         main._settings_cache = None
-        start = self._future_start()
+        start = datetime.fromisoformat(self._future_start())
+        if (start.year, start.month) == (2027, 1):
+            start = start.replace(month=2, day=1)
+        start = start.isoformat()
         for _ in range(2):
             response = self.client.post("/api/bookings", json=self._payload(
                 instructor="スタジオ主催", menu="サロン", start=start))
@@ -377,17 +382,17 @@ class BookingApiTests(unittest.TestCase):
         for index in range(6):
             response = self.client.post("/api/bookings", json=self._payload(
                 instructor="スタジオ主催", menu="チャーター 30分", start=start,
-                phone=f"070-0000-{index:04d}"))
+                phone=f"000-0000-{index:04d}"))
             self.assertEqual(response.status_code, 201)
             if index == 0:
                 first_booking = response.get_json()
         token = parse_qs(urlparse(first_booking["reservation_url"]).query)["token"][0]
         self.assertEqual(self.client.get(f"/api/reservations/{token}").get_json()["menu"], "チャーター")
-        lookup = self.client.post("/api/reservations/lookup-all", json={"contact": "070-0000-0000"})
+        lookup = self.client.post("/api/reservations/lookup-all", json={"contact": "000-0000-0000"})
         self.assertEqual(lookup.get_json()["bookings"][0]["menu"], "チャーター")
         full = self.client.post("/api/bookings", json=self._payload(
             instructor="スタジオ主催", menu="チャーター 30分", start=start,
-            phone="070-0000-9999"))
+            phone="000-0000-9999"))
         self.assertEqual(full.status_code, 409)
         self.assertIn("満員", full.get_json()["detail"])
         wrong_instructor = self.client.post("/api/bookings", json=self._payload(
@@ -411,7 +416,8 @@ class BookingApiTests(unittest.TestCase):
 
     def _future_charter_start(self):
         target = datetime.now(JST).date() + timedelta(days=1)
-        while target.weekday() != 3 or target.day > 7:
+        # Exercise weekly configuration outside the two special charter sessions.
+        while target.weekday() != 3 or target.day > 7 or target in main.PUBLISHED["チャーター"]:
             target += timedelta(days=1)
         return datetime(target.year, target.month, target.day, 10, tzinfo=JST).isoformat()
 
@@ -421,7 +427,8 @@ class BookingApiTests(unittest.TestCase):
         stop = datetime(2029, 1, 1).date()
         while target < stop:
             labels = main.schedule_labels(target, settings, "チャーター")
-            self.assertEqual(bool(labels), target.weekday() == 3 and target.day <= 7, target)
+            self.assertEqual(bool(labels), (target.weekday() == 3 and target.day <= 7)
+                             or target == main.date(2027, 1, 18), target)
             target += timedelta(days=1)
         settings["date_overrides"]["チャーター"] = {
             "2026-11-05": [], "2026-11-12": ["20:00"], "2026-11-06": ["20:00"],
@@ -467,7 +474,7 @@ class BookingApiTests(unittest.TestCase):
                 "booking_id": "LD-12345678", "token_hash": "never-return-this-token", "phone_hash": "never-return-this-hash"}
         items = [
             fixture('late', {"dateTime": "2026-11-05T18:00:00+09:00"}, {"dateTime": "2026-11-05T18:30:00+09:00"}, tags,
-                    summary="La Danza｜個人レッスン 30分｜予約 太郎", description="お名前: 予約 太郎\n電話: 09012345678\nメール: private@example.test"),
+                    summary="La Danza｜個人レッスン 30分｜テスト 利用者", description="お名前: テスト 利用者\n電話: 00000000002\nメール: private@example.test"),
             fixture('cancel', {"dateTime": "2026-11-05T19:00:00+09:00"}, {"dateTime": "2026-11-05T19:30:00+09:00"},
                     {**tags, "status": "cancelled"}, transparency="transparent"),
             fixture('night', {"dateTime": "2026-11-04T14:30:00Z"}, {"dateTime": "2026-11-04T16:00:00Z"}, summary="日をまたぐ予定"),
@@ -488,10 +495,10 @@ class BookingApiTests(unittest.TestCase):
         self.assertEqual(len(data['events']), 4)
         self.assertEqual(data['events'][0]['starts_at'], '2026-11-04T23:30:00+09:00')
         self.assertTrue(data['events'][1]['all_day'])
-        self.assertEqual(data['events'][2]['customer_name'], '予約 太郎')
+        self.assertEqual(data['events'][2]['customer_name'], 'テスト 利用者')
         self.assertEqual(data['events'][2]['resource'], '廣瀬 裕貴')
         self.assertEqual(data['events'][3]['status'], 'cancelled')
-        for secret in ('never-return-this', '09012345678', 'private@example.test', 'extendedProperties'):
+        for secret in ('never-return-this', '00000000002', 'private@example.test', 'extendedProperties'):
             self.assertNotIn(secret, response.get_data(as_text=True))
         self.assertEqual(events.call_args.args[1].isoformat(), '2026-11-05T00:00:00+09:00')
         self.assertEqual(events.call_args.args[2].isoformat(), '2026-11-06T00:00:00+09:00')
@@ -622,7 +629,7 @@ class BookingApiTests(unittest.TestCase):
                 self.assertEqual(bad.status_code, 400)
             for index in range(10):
                 created = self.client.post("/api/bookings", json=self._payload(
-                    menu=query["menu"], instructor=query["instructor"], start="2026-10-14T19:30:00+09:00", phone=f"070-2000-{index:04d}"))
+                    menu=query["menu"], instructor=query["instructor"], start="2026-10-14T19:30:00+09:00", phone=f"000-2000-{index:04d}"))
                 self.assertEqual(created.status_code, 201)
             token = parse_qs(urlparse(created.get_json()["reservation_url"]).query)["token"][0]
             details = self.client.get(f"/api/reservations/{token}").get_json()
@@ -671,12 +678,12 @@ class BookingApiTests(unittest.TestCase):
         for index in range(15):
             response = self.client.post("/api/bookings", json=self._payload(
                 instructor="スタジオ主催", menu="テーマパークダンス 60分",
-                start=start.isoformat(), phone=f"070-1000-{index:04d}"))
+                start=start.isoformat(), phone=f"000-1000-{index:04d}"))
             self.assertEqual(response.status_code, 201)
 
         full = self.client.post("/api/bookings", json=self._payload(
             instructor="スタジオ主催", menu="テーマパークダンス 60分",
-            start=start.isoformat(), phone="070-1000-9999"))
+            start=start.isoformat(), phone="000-0000-0005"))
         self.assertEqual(full.status_code, 409)
         self.assertIn("満員", full.get_json()["detail"])
 
@@ -702,15 +709,15 @@ class BookingApiTests(unittest.TestCase):
 
     def test_lookup_by_reservation_number_and_contact(self):
         created = self.client.post("/api/bookings", json=self._payload()).get_json()
-        payload = {"reservation_number": created["reservation_number"], "contact": "070-3148-7791"}
+        payload = {"reservation_number": created["reservation_number"], "contact": "000-0000-0001"}
         found = self.client.post("/api/reservations/lookup", json=payload)
         self.assertEqual(found.status_code, 200)
         self.assertEqual(found.get_json()["reservation_number"], created["reservation_number"])
         self.assertEqual(self.client.post("/api/reservations/lookup", json={
-            "reservation_number": created["reservation_number"], "contact": "070-0000-0000"
+            "reservation_number": created["reservation_number"], "contact": "000-0000-0000"
         }).status_code, 404)
         cancelled = self.client.post("/api/reservations/lookup/cancel", json={
-            "reservation_number": created["reservation_number"], "contact": "070-3148-7791"
+            "reservation_number": created["reservation_number"], "contact": "000-0000-0001"
         })
         self.assertEqual(cancelled.status_code, 200)
         self.assertEqual(self.events[created["id"]]["extendedProperties"]["private"]["status"], "cancelled")
@@ -719,15 +726,15 @@ class BookingApiTests(unittest.TestCase):
         first = self.client.post("/api/bookings", json=self._payload(start=self._future_start(10))).get_json()
         second = self.client.post("/api/bookings", json=self._payload(start=self._future_start(11))).get_json()
         self.client.post("/api/bookings", json=self._payload(
-            start=self._future_start(12), phone="070-9999-9999"))
-        response = self.client.post("/api/reservations/lookup-all", json={"contact": "070-3148-7791"})
+            start=self._future_start(12), phone="000-0000-0004"))
+        response = self.client.post("/api/reservations/lookup-all", json={"contact": "000-0000-0001"})
         self.assertEqual(response.status_code, 200)
         bookings = response.get_json()["bookings"]
         self.assertEqual([item["reservation_number"] for item in bookings], [
             first["reservation_number"], second["reservation_number"]
         ])
         self.assertEqual(self.client.post("/api/reservations/lookup-all", json={
-            "contact": "070-0000-0000"
+            "contact": "000-0000-0000"
         }).status_code, 404)
 
     def test_admin_settings_are_saved_to_calendar(self):
@@ -780,6 +787,124 @@ class BookingApiTests(unittest.TestCase):
         self.assertEqual(migrated["date_overrides"]["サロン"]["2030-01-07"], ["19:00"])
         self.assertEqual(migrated["date_overrides"]["チャーター"]["2030-01-07"], ["19:00"])
         self.assertNotIn("スタジオ主催", migrated["instructor_slots"])
+
+    @staticmethod
+    def _december_clock():
+        class DecemberClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 22, 22, 0, tzinfo=JST)
+        return patch.object(main, 'datetime', DecemberClock)
+
+    def _group_request(self, menu, day, time):
+        return self.client.post("/api/bookings", json=self._payload(
+            instructor=main.GROUP_INSTRUCTOR, menu=menu, start=f"2027-01-{day:02d}T{time}:00+09:00"))
+
+    def test_published_january_sessions_match_the_schedule(self):
+        expected = {
+            'サロン': [('04', '19:00'), ('06', '12:00'), ('06', '19:00'),
+                    ('11', '13:00'), ('11', '19:00'), ('13', '12:00'), ('18', '19:00'),
+                    ('20', '12:00'), ('20', '19:00'), ('25', '13:00'), ('25', '19:00'), ('27', '12:00')],
+            'チャーター 30分': [('07', '20:00'), ('18', '12:30')],
+            '社会人サークル 60分': [('13', '19:30'), ('27', '19:30')],
+        }
+        with self._december_clock():
+            for menu, sessions in expected.items():
+                slots = self.client.get('/api/slots', query_string={'menu': menu, 'days': 62}).get_json()
+                jan = [s for s in slots if s['starts_at'].startswith('2027-01')]
+                self.assertEqual([(s['starts_at'][8:10],s['starts_at'][11:16]) for s in jan], sessions)
+                self.assertTrue(all(s['available'] for s in jan))
+                for s in jan:
+                    self.assertEqual(s['duration_minutes'], 60 if 'サークル' in menu else 120)
+                    self.assertEqual(s['capacity'], 6 if s['starts_at'][8:10] == '07' else 10)
+                    info = s['session']
+                    if menu == 'サロン':
+                        extra = s['starts_at'][8:10] == '18'
+                        self.assertEqual(info['attendants'], '大村・廣瀬・友恵' if extra else '大村・友恵')
+                        self.assertEqual(info['fee'], '一般 2,500円 ／ 会員 2,200円' if extra else '一般 1,800円 ／ 会員 1,500円')
+                    elif 'チャーター' in menu:
+                        self.assertIn('3,500円 ／ 会員 3,200円', info['fee'])
+                        self.assertIn('別途', info['note'])
+                    else:
+                        self.assertIn('1,000円 ／ 通常 1,500円', info['fee'])
+            for day, label in [(4,'12:00'), (4,'13:00'), (6,'12:30'), (11,'12:00'), (13,'19:00'),
+                               (18,'12:00'), (18,'12:30'), (18,'13:00'), (25,'12:00'), (27,'19:00')]:
+                self.assertEqual(self._group_request('サロン',day,label).status_code, 400)
+            for day, label in [(7,'20:30'), (14,'20:00'), (18,'13:00'), (25,'12:30')]:
+                self.assertEqual(self._group_request('チャーター 30分',day,label).status_code, 400)
+            self.assertEqual(self._group_request('社会人サークル 60分', 27, '19:30').status_code, 201)
+            self.assertEqual(self._group_request('サロン', 27, '12:00').status_code, 201)
+            self.assertEqual(self._group_request('サロン', 4, '19:00').status_code, 201)
+
+    def test_january_charter_capacity_admin_and_cancellations(self):
+        with self._december_clock():
+            for day, label, capacity in [(7, '20:00', 6), (18, '12:30', 10)]:
+                target = main.date(2027, 1, day)
+                def seats():
+                    rows = main.admin_availability(target, self.saved_settings, list(self.events.values()), main.datetime.now())
+                    return next(r['slots'] for r in rows if r['resource']=='チャーター')
+                self.assertEqual(seats(), [{'start':label, 'end':'22:00' if day==7 else '14:30', 'remaining': capacity}])
+                for i in range(capacity):
+                    response = self._group_request('チャーター 30分', day, label)
+                    self.assertEqual(response.status_code, 201)
+                    booking = response.get_json()
+                    props = main.event_private(self.events[booking['id']])
+                    self.assertEqual(props['capacity'], str(capacity))
+                    self.assertEqual(props['duration'], '120')
+                self.assertEqual(seats(), [])
+                self.assertEqual(self._group_request('チャーター 30分', day, label).status_code, 409)
+                token = parse_qs(urlparse(booking['reservation_url']).query)['token'][0]
+                self.assertEqual(self.client.post('/api/reservations/'+token+'/cancel').status_code, 200)
+                self.assertEqual(seats()[0]['remaining'], 1)
+            self.assertEqual(self._group_request('サロン',18,'19:00').status_code, 201)
+
+    def test_january_existing_reservation_counts_only_in_its_session(self):
+        with self._december_clock():
+            self.assertEqual(self._group_request('サロン',6,'12:00').status_code, 201)
+            snapshot = deepcopy(self.events)
+            slots = self.client.get('/api/slots', query_string={'menu': 'サロン', 'days': 62}).get_json()
+            self.assertEqual([(s['starts_at'][11:16],s['remaining']) for s in slots
+                              if s['starts_at'].startswith('2027-01-06')], [('12:00',9), ('19:00',10)])
+            self.assertEqual(snapshot, self.events)
+
+    def test_holiday_is_closed_across_all_menus_with_overrides(self):
+        with self._december_clock():
+            for i in range(7):
+                day = main.date(2026, 12, 28) + timedelta(days=i)
+                for resource in main.SCHEDULE_RESOURCES:
+                    self.saved_settings['date_overrides'][resource][day.isoformat()] = ['10:00','10:30']
+                for menu in main.DEFAULT_MENUS:
+                    staff = [main.GROUP_INSTRUCTOR] if menu in main.GROUP_SCHEDULES else main.PRIVATE_INSTRUCTORS
+                    for person in staff:
+                        payload=self._payload(menu=menu,instructor=person,start=day.isoformat()+'T10:00:00+09:00')
+                        self.assertEqual(self.client.post('/api/bookings',json=payload).status_code,400)
+                rows = main.admin_availability(day, self.saved_settings, [], main.datetime.now())
+                self.assertTrue(all(r['status']=='closed' and not r['slots'] for r in rows))
+            self.assertFalse(self.events)
+            self.assertTrue(main.schedule_labels(main.date(2026,12,26), self.saved_settings, '大村 尊'))
+            self.assertTrue(main.schedule_labels(main.date(2027,1,4), self.saved_settings, '大村 尊'))
+
+    def test_january_all_instructors_blocked_only_during_salon_or_charter(self):
+        with self._december_clock():
+            for day, begin, end in [(4,'19:00','21:00'),(6,'12:00','14:00'),(7,'20:00','22:00'),
+                                    (11,'13:00','15:00'),(18,'12:30','14:30'),(18,'19:00','21:00'),
+                                    (20,'19:00','21:00'),(25,'13:00','15:00'),(27,'12:00','14:00')]:
+                when = main.parse_start(f'2027-01-{day:02d}T{begin}:00+09:00')
+                finish = main.parse_start(f'2027-01-{day:02d}T{end}:00+09:00')
+                for name in main.PRIVATE_INSTRUCTORS:
+                    for menu, delta in [('個人レッスン 60分',-30),('個人レッスン 30分',0),
+                                        ('無料体験 20分',0), ('初心者パック 30分',0), ('初級パック 30分',30)]:
+                        start=(when+timedelta(minutes=delta)).isoformat()
+                        payload=self._payload(instructor=name,menu=menu,start=start)
+                        self.assertEqual(self.client.post('/api/bookings',json=payload).status_code,400)
+                    self.assertTrue(main.valid_business_start(when-timedelta(minutes=30),30,self.saved_settings,name))
+                    if finish.hour < 22:
+                        self.assertTrue(main.valid_business_start(finish,30,self.saved_settings,name))
+            self.assertFalse(self.events)
+            for at in ['2027-01-04T13:00','2027-01-13T19:30','2027-01-18T14:30','2027-01-20T21:00']:
+                self.assertTrue(main.valid_business_start(main.parse_start(at),30,self.saved_settings,'大村 友恵'))
+            self.assertEqual(self._group_request('サロン',11,'13:00').status_code,201)
+            self.assertEqual(self._group_request('サロン',11,'19:00').status_code,201)
 
     def test_admin_has_no_default_password(self):
         self.assertEqual(self.client.get("/api/admin/settings").status_code, 401)
