@@ -53,6 +53,23 @@ def event(start, end, *, instructor=None, menu=None, kind=None):
 
 
 class SharedCalendarTests(unittest.TestCase):
+    def test_line_booking_records_display_name_and_no_invented_phone(self):
+        service = MagicMock()
+        service.events.return_value.insert.return_value.execute.return_value = {"id": "test-event"}
+        start = datetime(2030, 1, 7, 10, 0, tzinfo=JST)
+        end = datetime(2030, 1, 7, 10, 30, tzinfo=JST)
+        booking = {"menu": "個人レッスン 30分", "instructor": "大村 尊", "name": "LINE予約テスト", "phone": "",
+                   "source": "line", "name_source": "line_display_name", "line_user_hash": "a" * 64, "line_nonce": "1" * 32}
+        with patch.object(google_calendar, "service", return_value=service):
+            google_calendar.create_event("test-calendar", start, end, booking, event_id="test-event")
+        body = service.events.return_value.insert.call_args.kwargs["body"]
+        self.assertIn("LINE予約テスト", body["summary"])
+        self.assertIn("電話: 未取得（LINE予約）", body["description"])
+        self.assertIn("予約者名の種類: LINE表示名", body["description"])
+        private = body["extendedProperties"]["private"]
+        self.assertEqual(private["line_user_hash"], "a" * 64)
+        self.assertEqual(private["phone_hash"], "")
+
     def test_contact_correction_uses_revision_and_preserves_booking_fields(self):
         original = {"id": "booking", "etag": '"v1"', "description": "お名前: テスト\n電話: 09000000000\n備考: 保持",
                     "extendedProperties": {"private": {"source": "ladanza-booking", "status": "cancelled", "token_hash": "original", "capacity": "10"}}}
@@ -105,3 +122,4 @@ class SharedCalendarTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

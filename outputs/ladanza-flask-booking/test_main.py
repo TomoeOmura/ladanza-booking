@@ -13,6 +13,7 @@ os.environ["ADMIN_TOKEN"] = "test-admin-password-that-is-not-used-in-production"
 
 import main  # noqa: E402
 import line_notification  # noqa: E402
+import line_booking  # noqa: E402
 
 JST = ZoneInfo("Asia/Tokyo")
 
@@ -83,6 +84,9 @@ class BookingApiTests(unittest.TestCase):
             "booking_source": booking["source"], "email_hash": booking.get("email_hash", ""),
             "phone_hash": booking["phone_hash"], "status": "confirmed",
         }
+        for key in ("line_user_hash", "line_nonce", "name_source"):
+            if key in booking:
+                private[key] = booking[key]
         event = {"id": event_id, "etag": "revision-1", "summary": "test",
                  "description": f"電話: {booking['phone']}",
                  "start": {"dateTime": start.isoformat()}, "end": {"dateTime": end.isoformat()},
@@ -206,6 +210,116 @@ class BookingApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 201)
         notify.assert_called_once()
+
+    def _line_booking(self, *, nonce="1" * 32, user_hash="a" * 64, **changes):
+        payload = self._payload(**changes)
+        with patch.dict(os.environ, {"LINE_CHANNEL_SECRET": "test-direct-booking-secret"}), main.app.test_request_context("/line/webhook"):
+            return main.app.make_response(main.register_booking(payload, line_identity={
+                "display_name": "LINE 予約テスト", "user_hash": user_hash, "nonce": nonce}))
+
+    def test_public_api_cannot_opt_out_of_phone_by_claiming_line_identity(self):
+        payload = self._payload(source="line", phone="")
+        payload["line_identity"] = {"display_name": "予約テスト", "user_hash": "a" * 64, "nonce": "1" * 32}
+        response = self.client.post("/api/bookings", json=payload)
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(self.events)
+
+    def test_direct_line_booking_uses_display_name_no_phone_and_deduplicates(self):
+        with patch.object(main, "send_line_admin_notification") as notify, patch.object(main, "create_event", wraps=self._create_event) as create:
+            first = self._line_booking()
+            repeated = self._line_booking()
+            new_card = self._line_booking(nonce="2" * 32)
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(new_card.status_code, 200)
+        self.assertEqual(first.json["reservation_url"], repeated.json["reservation_url"])
+        self.assertEqual(first.json["reservation_url"], new_card.json["reservation_url"])
+        self.assertEqual(len(self.events), 1)
+        create.assert_called_once()
+        booking = create.call_args.args[3]
+        self.assertEqual(booking["name"], "LINE 予約テスト")
+        self.assertEqual(booking["phone"], "")
+        self.assertEqual(booking["phone_hash"], "")
+        self.assertEqual(booking["name_source"], "line_display_name")
+        self.assertEqual(booking["line_user_hash"], "a" * 64)
+        notify.assert_called_once()
+        self.assertEqual(notify.call_args.kwargs["phone"], "未取得（LINE予約）")
+        token = parse_qs(urlparse(first.json["reservation_url"]).query)["token"][0]
+        self.assertEqual(self.client.get("/api/reservations/" + token).status_code, 200)
+
+    def test_direct_line_cancelled_confirmation_cannot_revive_booking(self):
+        with patch.object(main, "send_line_admin_notification"):
+            first = self._line_booking().json
+            token = parse_qs(urlparse(first["reservation_url"]).query)["token"][0]
+            self.assertEqual(self.client.post("/api/reservations/" + token + "/cancel").status_code, 200)
+            repeated = self._line_booking()
+            self.assertEqual(repeated.json["status"], "cancelled")
+            self.assertEqual(len(self.events), 1)
+            replacement = self._line_booking(nonce="2" * 32)
+            self.assertEqual(replacement.status_code, 201)
+            self.assertEqual(replacement.json["status"], "confirmed")
+            self.assertEqual(len(self.events), 2)
+
+    def test_direct_line_group_repeats_do_not_use_more_seats_and_capacity_remains(self):
+        start = datetime.fromisoformat(self._future_start(hour=19))
+        self.saved_settings["date_overrides"]["サロン"][start.date().isoformat()] = ["19:00"]
+        self.saved_settings["menus"]["サロン"]["capacity"] = 2
+        args = {"instructor": "スタジオ主催", "menu": "サロン", "start": start.isoformat()}
+        with patch.object(main, "send_line_admin_notification"):
+            first = self._line_booking(**args)
+            self.assertEqual(first.status_code, 201)
+            self.assertEqual(self._line_booking(nonce="2" * 32, **args).json["reservation_url"], first.json["reservation_url"])
+            self.assertEqual(self._line_booking(user_hash="b" * 64, **args).status_code, 201)
+            self.assertEqual(self._line_booking(user_hash="c" * 64, **args).status_code, 409)
+            self.assertEqual(self._line_booking(**args).json["reservation_url"], first.json["reservation_url"])
+        self.assertEqual(len(self.events), 2)
+
+    def test_direct_line_network_uncertainty_recovers_existing_record(self):
+        def saved_but_response_lost(*args, **kwargs):
+            self._create_event(*args, **kwargs)
+            raise OSError("test lost response")
+        with patch.object(main, "send_line_admin_notification"), patch.object(main, "create_event", side_effect=saved_but_response_lost):
+            first = self._line_booking()
+            repeated = self._line_booking()
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json["reservation_url"], repeated.json["reservation_url"])
+        self.assertEqual(len(self.events), 1)
+
+    def test_direct_line_webhook_end_to_end_uses_shared_registration(self):
+        import base64
+        import hashlib
+        import hmac
+        from test_line_booking import walk
+        line_booking._identity_cache.clear()
+        line_booking._delivered.clear()
+        user_id = "U" + "1" * 32
+        messages = []
+        def api(path, token, payload=None):
+            if path == "/info":
+                return {"basicId": line_booking.EXPECTED_ACCOUNT, "userId": "test-bot"}
+            if path == "/profile/" + user_id:
+                return {"userId": user_id, "displayName": "LINE 予約テスト"}
+            if path == "/message/reply":
+                messages.extend(payload["messages"])
+                return {}
+            raise AssertionError(path)
+        def post(data, event_id):
+            body = json.dumps({"destination": "test-bot", "events": [{"type": "postback", "source": {"type": "user", "userId": user_id},
+                "postback": {"data": data}, "replyToken": event_id, "webhookEventId": event_id}]}).encode()
+            signature = base64.b64encode(hmac.new(b"test-channel-secret", body, hashlib.sha256).digest()).decode()
+            return self.client.post("/line/webhook", data=body, headers={"X-Line-Signature": signature})
+        with patch.dict(os.environ, {"LINE_CHANNEL_SECRET": "test-channel-secret", "LINE_CHANNEL_ACCESS_TOKEN": "test-token", "LINE_BOOKING_ENABLED": "true"}), \
+                patch.object(line_booking, "line_api", side_effect=api), patch.object(main, "send_line_admin_notification") as notify:
+            target = line_booking.action("10:00", "confirm", m="private30", i="takeru", s=self._future_start())
+            self.assertEqual(post(target["data"], "choose-time").status_code, 200)
+            self.assertFalse(self.events)
+            confirm = next(v["data"] for v in walk(messages[-1]) if v.get("type") == "postback" and "a=book" in v["data"])
+            self.assertEqual(post(confirm, "confirm-once").status_code, 200)
+            self.assertEqual(post(confirm, "confirm-twice").status_code, 200)
+            self.assertEqual(len(self.events), 1)
+            self.assertEqual(messages[-1], messages[-2])
+            self.assertIn("予約が確定しました", json.dumps(messages[-1], ensure_ascii=False))
+            notify.assert_called_once()
 
     def test_website_booking_does_not_send_admin_notification(self):
         with patch.object(main, "send_line_admin_notification") as notify:
@@ -915,4 +1029,5 @@ class BookingApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

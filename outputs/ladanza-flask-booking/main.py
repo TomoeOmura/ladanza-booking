@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 
 from line_notification import send_line_admin_notification
-from line_booking import register_line_booking
+from line_booking import line_booking_request_key, public_url as line_public_url, register_line_booking
 import ticket_integration
 from studio_sessions import (
     CLOSED_DATES, JANUARY, LAST_PUBLISHED_DAY, LUNCH_DAY, PUBLISHED,
@@ -404,7 +404,8 @@ def booking_response(event: dict, public_url: str, raw_token: str | None = None)
     private = event_private(event)
     response = {"id": event["id"],
                 "reservation_number": private.get("booking_id") or reservation_number(event["id"]),
-                "starts_at": private.get("starts_at") or event["start"]["dateTime"]}
+                "starts_at": private.get("starts_at") or event["start"]["dateTime"],
+                "status": "confirmed" if event_is_active(event) else "cancelled"}
     if raw_token:
         response["reservation_url"] = f"{public_url}/reservation.html?token={raw_token}"
     return response
@@ -560,13 +561,30 @@ def slot_response(args):
 
 @app.post("/api/bookings")
 def book():
+    return register_booking(request.get_json(silent=True) or {})
+
+
+def register_booking(payload, *, line_identity=None):
+    """Only the verified webhook supplies line_identity; JSON fields cannot opt in."""
+    if not isinstance(payload, dict):
+        return jsonify({"detail": "入力内容を確認してください"}), 400
+    payload = dict(payload)
+    if line_identity is not None:
+        if (not re.fullmatch(r"[0-9a-f]{64}", str(line_identity.get("user_hash", "")))
+                or not re.fullmatch(r"[0-9a-f]{32}", str(line_identity.get("nonce", "")))):
+            return jsonify({"detail": "LINEの予約情報を確認できません"}), 400
+        payload.update(name=line_identity["display_name"], phone="", source="line", privacy_consent=True)
+        payload["request_key"] = line_booking_request_key(
+            line_identity["user_hash"], payload.get("menu", ""), payload.get("instructor", ""),
+            payload.get("starts_at", ""), line_identity["nonce"])
     try:
         settings = get_settings()
     except Exception:
         app.logger.exception("Calendar-backed settings lookup failed")
         return jsonify({"detail": "予約設定を取得できません。時間をおいてお試しください"}), 503
-    payload = request.get_json(silent=True) or {}
-    required = ("menu", "instructor", "starts_at", "name", "phone", "request_key")
+    required = ("menu", "instructor", "starts_at", "name", "request_key")
+    if line_identity is None:
+        required += ("phone",)
     if any(not str(payload.get(key, "")).strip() for key in required):
         return jsonify({"detail": "入力項目が不足しています"}), 400
     menu = settings["menus"].get(payload["menu"])
@@ -582,7 +600,7 @@ def book():
     name = str(payload["name"]).strip()
     phone = normalize_phone(payload["phone"])
     request_key = str(payload["request_key"]).strip()
-    if len(name) > 80 or not re.fullmatch(r"[0-9]{10,11}", phone):
+    if len(name) > 80 or (line_identity is None and not re.fullmatch(r"[0-9]{10,11}", phone)):
         return jsonify({"detail": "お名前と電話番号を確認してください"}), 400
     if len(request_key) < 20 or len(request_key) > 100:
         return jsonify({"detail": "予約情報を再読み込みしてください"}), 400
@@ -602,9 +620,9 @@ def book():
         return jsonify({"detail": "営業時間外、定休日、または過去の日時です"}), 400
     source = str(payload.get("source", "website")).lower()
     source = source if source in {"website", "line"} else "website"
-    public_url = os.getenv("PUBLIC_URL", request.url_root.rstrip("/"))
+    public_url = line_public_url() if line_identity is not None else os.getenv("PUBLIC_URL", request.url_root.rstrip("/"))
     request_hash = token_digest(request_key)
-    phone_hash = contact_digest("phone", phone)
+    phone_hash = contact_digest("phone", phone) if phone else ""
     event_id = event_id_from_request(request_key)
     calendar_id = calendar_for(instructor)
     try:
@@ -613,6 +631,8 @@ def book():
         if existing and event_private(existing).get("request_key_hash") == request_hash:
             return jsonify(booking_response(existing, public_url, token)), 200
         if payload["menu"] == "無料体験 20分":
+            if line_identity is not None:
+                return jsonify({"detail": "無料体験は専用の予約フォームからお申し込みください"}), 400
             previous = find_bookings_by_phone_hash(calendar_id, phone_hash, upcoming_only=False)
             already_used = any(
                 event_is_active(event) and event_private(event).get("menu") == "無料体験 20分"
@@ -621,6 +641,17 @@ def book():
             if already_used:
                 return jsonify({"detail": "20分無料体験はお1人様1回までです。この電話番号ではすでにご利用済みです"}), 409
         events = list_calendar_events(calendar_id, start, end)
+        if line_identity is not None:
+            for event in events:
+                private = event_private(event)
+                if (event_is_active(event) and private.get("source") == "ladanza-booking"
+                        and private.get("line_user_hash") == line_identity["user_hash"]
+                        and private.get("menu") == payload["menu"] and private.get("instructor") == instructor
+                        and private.get("starts_at") == start.isoformat() and private.get("line_nonce")):
+                    original_key = line_booking_request_key(line_identity["user_hash"], payload["menu"], instructor,
+                                                            private["starts_at"], private["line_nonce"])
+                    original_token = reservation_token(event["id"], original_key)
+                    return jsonify(booking_response(event, public_url, original_token)), 200
         matching = [event for event in events if is_group and matching_group_event(event, payload["menu"], instructor, start)]
         if any(event_blocks(event, instructor, start, end, payload["menu"] if is_group else None) for event in events):
             return jsonify({"detail": "この講師は同じ時間帯に別の予約があります"}), 409
@@ -633,6 +664,9 @@ def book():
                          "request_key_hash": request_hash, "token_hash": token_digest(token),
                          "phone_hash": phone_hash,
                          "privacy_consent_at": consent_at, "source": source}
+        if line_identity is not None:
+            event_payload.update(line_user_hash=line_identity["user_hash"], line_nonce=line_identity["nonce"],
+                                 name_source="line_display_name")
         created = create_event(calendar_id, start, end, event_payload, event_id=event_id)
     except Exception:
         try:
@@ -647,8 +681,8 @@ def book():
     if source == "line":
         try:
             send_line_admin_notification(
-                name=name,
-                phone=phone,
+                name=name + "（LINE表示名）" if line_identity is not None else name,
+                phone="未取得（LINE予約）" if line_identity is not None else phone,
                 menu=session_details(schedule, start.date(), start.strftime("%H:%M")).get("title", str(payload["menu"])),
                 starts_at=start,
                 instructor=instructor,
@@ -1059,6 +1093,7 @@ register_line_booking(
     app,
     settings_provider=lambda: get_settings(),
     slots_provider=lambda args: app.make_response(slot_response(args)),
+    booking_provider=lambda payload, identity: app.make_response(register_booking(payload, line_identity=identity)),
     admin_required=lambda: admin_required(),
 )
 

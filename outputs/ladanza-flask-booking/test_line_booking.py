@@ -5,7 +5,6 @@ import json
 import os
 import unittest
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qs, urlparse
 
 from flask import Flask, jsonify
 import line_booking as lb
@@ -35,13 +34,19 @@ class LineBookingTests(unittest.TestCase):
         self.rows = [{"starts_at": "2030-01-07T13:00:00+09:00", "available": True, "capacity": 10, "remaining": 4}]
         self.slots = Mock(side_effect=lambda args: jsonify(self.rows))
         self.admin = Mock(return_value=False)
-        lb.register_line_booking(self.app, settings_provider=self.settings, slots_provider=self.slots, admin_required=self.admin)
-        self.cards = lb.BookingCards(self.settings, self.slots)
-        self.api = patch.object(lb, "line_api", return_value={"basicId": lb.EXPECTED_ACCOUNT, "userId": "test-bot", "displayName": "La Danza"}).start()
+        self.user_id = "U" + "1" * 32
+        self.bookings = Mock(side_effect=lambda payload, identity: jsonify({"status": "confirmed", "reservation_number": "LD-TEST",
+                              "reservation_url": "https://booking.example.com/reservation.html?token=test-reservation"}))
+        lb.register_line_booking(self.app, settings_provider=self.settings, slots_provider=self.slots,
+                                 admin_required=self.admin, booking_provider=self.bookings)
+        self.cards = lb.BookingCards(self.settings, self.slots, self.bookings)
+        self.api = patch.object(lb, "line_api", side_effect=lambda path, *args:
+            {"userId": self.user_id, "displayName": "予約テスト"} if path.startswith("/profile/")
+            else {"basicId": lb.EXPECTED_ACCOUNT, "userId": "test-bot", "displayName": "La Danza"}).start()
         self.addCleanup(patch.stopall)
 
     def event(self, data=None, **changes):
-        event = {"type": "message", "source": {"type": "user", "userId": "test-user"}, "replyToken": "test-reply", "webhookEventId": "test-event",
+        event = {"type": "message", "source": {"type": "user", "userId": self.user_id}, "replyToken": "test-reply", "webhookEventId": "test-event",
                  "message": {"type": "text", "text": "レッスン予約"}}
         if data is not None:
             event.update(type="postback", postback={"data": data})
@@ -56,18 +61,59 @@ class LineBookingTests(unittest.TestCase):
     def reply(self):
         return next(call.args[2]["messages"][0] for call in self.api.call_args_list if call.args[0] == "/message/reply")
 
-    def test_start_returns_configured_menu_buttons(self):
+    def test_start_shows_teachers_and_group_names_before_lesson_types(self):
         self.assertEqual(self.post().status_code, 200)
         message = self.reply()
         self.assertEqual(message["type"], "flex")
-        self.assertEqual(len([v for v in walk(message) if v.get("type") == "button"]), 8)
+        actions = [v for v in walk(message) if v.get("type") == "postback"]
+        self.assertEqual([v["label"] for v in actions],
+                         ["大村 尊先生", "大村 友恵先生", "廣瀬 裕貴先生", "サロン", "チャーター", "テーマパークダンス", "社会人サークル"])
+        self.assertTrue(all(lb.parse_action(v["data"])["a"] == "teacher" for v in actions[:3]))
         self.slots.assert_not_called()
 
-    def test_private_selects_teacher_before_dates(self):
+    def test_earlier_lesson_first_messages_remain_usable(self):
         message = self.cards.respond({"a": "menu", "m": "private30"})
         data = [v["data"] for v in walk(message) if v.get("type") == "postback"]
         self.assertEqual(len([d for d in data if "a=dates" in d]), 3)
         self.slots.assert_not_called()
+
+    def test_selected_teacher_is_carried_through_lesson_choices_to_dates(self):
+        for teacher in ("takeru", "tomoe", "hirose"):
+            self.slots.reset_mock()
+            message = self.cards.respond({"a": "teacher", "i": teacher})
+            choices = [lb.parse_action(v["data"]) for v in walk(message)
+                       if v.get("type") == "postback" and lb.parse_action(v["data"])["a"] == "menu"]
+            self.assertEqual([choice["m"] for choice in choices], ["private60", "private30", "beginner", "elementary"])
+            self.assertTrue(all(choice["i"] == teacher for choice in choices))
+            self.slots.assert_not_called()
+            with self.app.app_context():
+                dates = self.cards.respond(choices[1])
+            self.slots.assert_called_once_with({"menu": "個人レッスン 30分", "instructor": lb.TEACHER_IDS[teacher], "days": "62"})
+            back = lb.parse_action(dates["contents"]["footer"]["contents"][0]["action"]["data"])
+            self.assertEqual(back, {"a": "teacher", "i": teacher})
+
+    def test_start_and_teacher_choices_respect_configured_menus(self):
+        self.settings.return_value = {"menus": {"個人レッスン 30分": {}, "サロン": {}}}
+        start = self.cards.menus()
+        self.assertEqual([v["label"] for v in walk(start) if v.get("type") == "postback"],
+                         ["大村 尊先生", "大村 友恵先生", "廣瀬 裕貴先生", "サロン"])
+        choices = self.cards.teacher_menus("tomoe")
+        self.assertEqual([v["label"] for v in walk(choices) if v.get("type") == "postback" and "a=menu" in v["data"]], ["個人レッスン 30分"])
+        self.settings.return_value = {"menus": {"サロン": {}}}
+        self.assertEqual([v["label"] for v in walk(self.cards.menus()) if v.get("type") == "postback"], ["サロン"])
+
+    def test_invalid_teacher_never_fetches_availability(self):
+        for teacher in ("unknown", "studio", None):
+            with self.assertRaises(ValueError):
+                self.cards.respond({"a": "teacher", "i": teacher})
+        self.slots.assert_not_called()
+
+    def test_teacher_selection_webhook_returns_lesson_choices(self):
+        self.assertEqual(self.post([self.event("ld1:a=teacher&i=tomoe")]).status_code, 200)
+        choices = [lb.parse_action(v["data"]) for v in walk(self.reply())
+                   if v.get("type") == "postback" and "a=menu" in v["data"]]
+        self.assertEqual(len(choices), 4)
+        self.assertTrue(all(choice["i"] == "tomoe" for choice in choices))
 
     def test_group_skips_teacher_and_shares_availability(self):
         with self.app.app_context():
@@ -98,15 +144,83 @@ class LineBookingTests(unittest.TestCase):
             message = self.cards.times("salon", "studio", "2030-01-07")
         self.assertIn("13:00〜 残4名", json.dumps(message, ensure_ascii=False))
 
-    def test_confirmation_is_only_a_prefilled_form_link(self):
+    def confirmation(self):
         with self.app.app_context():
-            message = self.cards.confirm("salon", "studio", self.rows[0]["starts_at"])
-        uri = next(v["uri"] for v in walk(message) if v.get("type") == "uri")
-        self.assertTrue(uri.startswith("https://booking.example.com/?"))
-        params = parse_qs(urlparse(uri).query)
-        self.assertEqual(params["menu"], ["サロン"])
-        self.assertEqual(params["starts_at"], [self.rows[0]["starts_at"]])
-        self.assertNotIn("userId", params)
+            return self.cards.confirm("salon", "studio", self.rows[0]["starts_at"], self.user_id)
+
+    def confirm_action(self, message=None):
+        return next(v for v in walk(message or self.confirmation()) if v.get("type") == "postback" and "a=book" in v["data"])
+
+    def test_time_selection_shows_display_name_and_one_confirm_without_booking(self):
+        message = self.confirmation()
+        content = json.dumps(message, ensure_ascii=False)
+        self.assertIn("予約テスト（LINE表示名）", content)
+        self.assertIn("電話番号の入力は不要", content)
+        target = self.confirm_action(message)
+        self.assertEqual(target["label"], "確定")
+        self.assertLessEqual(len(target["data"]), 300)
+        self.assertNotIn(self.user_id, target["data"])
+        self.assertNotIn("予約テスト", target["data"])
+        self.assertEqual([v["uri"] for v in walk(message) if v.get("type") == "uri"], ["https://booking.example.com/privacy"])
+        self.bookings.assert_not_called()
+
+    def test_confirm_webhook_books_with_verified_display_name_and_returns_link(self):
+        target = self.confirm_action()
+        self.assertEqual(self.post([self.event(target["data"])]).status_code, 200)
+        self.bookings.assert_called_once()
+        payload, identity = self.bookings.call_args.args
+        self.assertEqual(payload, {"menu": "サロン", "instructor": "スタジオ主催", "starts_at": self.rows[0]["starts_at"]})
+        self.assertEqual(identity["display_name"], "予約テスト")
+        self.assertNotIn("phone", payload)
+        content = json.dumps(self.reply(), ensure_ascii=False)
+        self.assertIn("予約が確定しました", content)
+        self.assertIn("予約確認・キャンセル", content)
+        self.assertIn("LD-TEST", content)
+
+    def test_confirmation_is_bound_to_user_and_exact_booking(self):
+        selection = lb.parse_action(self.confirm_action()["data"])
+        changes = ({"m": "charter"}, {"s": "2030-01-08T13:00:00+09:00"}, {"i": "tomoe"}, {"n": "2" * 32}, {"k": ""})
+        for change in changes:
+            with self.assertRaises(ValueError):
+                self.cards.respond({**selection, **change}, self.user_id)
+        for user_id in (None, "bad-user", "U" + "2" * 32):
+            with self.assertRaises(ValueError):
+                self.cards.respond(selection, user_id)
+        self.bookings.assert_not_called()
+
+    def test_profile_failure_does_not_book_or_invent_name(self):
+        target = self.confirm_action()
+        self.api.side_effect = lambda path, *args: ({"userId": self.user_id} if path.startswith("/profile/")
+                                                   else {"basicId": lb.EXPECTED_ACCOUNT, "userId": "test-bot"})
+        self.post([self.event(target["data"])])
+        self.assertIn("表示名を確認できない", self.reply()["text"])
+        self.bookings.assert_not_called()
+
+    def test_uncertain_booking_result_retries_exact_same_confirmation(self):
+        original = self.confirm_action()
+        for result in (503, RuntimeError("network unavailable")):
+            def failure(payload, identity):
+                if isinstance(result, Exception):
+                    raise result
+                response = jsonify({"detail": "unavailable"})
+                response.status_code = result
+                return response
+            self.bookings.side_effect = failure
+            with self.app.app_context():
+                message = self.cards.respond(lb.parse_action(original["data"]), self.user_id)
+            self.assertEqual(self.confirm_action(message)["data"], original["data"])
+            self.assertNotIn("予約が確定しました", json.dumps(message, ensure_ascii=False))
+
+    def test_full_or_cancelled_booking_never_claims_success(self):
+        selection = lb.parse_action(self.confirm_action()["data"])
+        for status, result in [(409, {"detail": "この回は満員です"}), (200, {"status": "cancelled"})]:
+            with self.app.app_context():
+                response = jsonify(result)
+                response.status_code = status
+                self.bookings.side_effect = lambda payload, identity: response
+                message = self.cards.respond(selection, self.user_id)
+            self.assertNotIn("予約が確定しました", json.dumps(message, ensure_ascii=False))
+            self.assertFalse(any(v.get("type") == "uri" for v in walk(message)))
 
     def test_capacity_rechecked_at_confirmation(self):
         with self.app.app_context():
@@ -170,6 +284,7 @@ class LineBookingTests(unittest.TestCase):
         self.assertEqual(self.post().status_code, 200)
 
     def test_wrong_account_and_destination_never_reply(self):
+        self.api.side_effect = None
         self.api.return_value = {"basicId": "@another-account", "userId": "test-bot"}
         self.assertEqual(self.post().status_code, 503)
         self.assertTrue(all(c.args[0] == "/info" for c in self.api.call_args_list))
