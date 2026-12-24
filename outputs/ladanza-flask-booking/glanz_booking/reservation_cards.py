@@ -114,7 +114,7 @@ class ReservationCards:
         token = selection.get("t", "")
         state, _ = self.store.read()
         booking = core.authenticate(state, token, self.secret())
-        if not booking or booking.get("source") != "pochico":
+        if not booking or booking.get("source") not in {"pochico", "staff"}:
             raise core.BookingError("引き継ぐ予約を確認できません。お届けした専用リンクから開いてください。", 404)
         if booking.get("user_hash") and booking["user_hash"] != owner:
             raise core.BookingError("この予約は別のLINEアカウントに登録済みです。公式LINEのチャットへご連絡ください。", 409)

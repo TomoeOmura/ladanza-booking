@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from flask import Blueprint, Response, current_app, jsonify, request, send_from_directory
 
-from . import core
+from . import core, staff
 from .line_booking import MENU_IDS, bot_identity, line_profile, public_url, register_line_booking
 from .reservation_cards import ReservationCards
 from .storage import CalendarStore, StateError, transact
@@ -27,13 +27,14 @@ def create_blueprint(store=None):
     bp = Blueprint("glanz_booking", __name__)
 
     def admin():
-        configured = os.getenv("GLANZ_ADMIN_TOKEN") or os.getenv("ADMIN_TOKEN", "")
-        supplied = request.headers.get("Authorization", "")
-        return bool(configured) and hmac.compare_digest(supplied, "Bearer " + configured)
+        return staff.is_owner(request.headers.get("Authorization", ""))
 
     def require_admin():
         if not admin():
             raise core.BookingError("管理用パスワードを確認してください", 401)
+
+    def actor():
+        return staff.authenticate(store, request.headers.get("Authorization", ""))
 
     def secret():
         return os.getenv("GLANZ_LINE_CHANNEL_SECRET", "")
@@ -49,7 +50,7 @@ def create_blueprint(store=None):
                 "reservation_url": public_url() + "/reservation.html?token=" + token,
                 "line_linked": bool(booking.get("user_hash")),
                 "legacy_claim_url": ("https://line.me/R/oaMessage/@145eaybu/?" + quote("[予約の引き継ぎ] " + token)
-                                     if booking["source"] == "pochico" else None)}
+                                     if booking["source"] in {"pochico", "staff"} else None)}
 
     def project(state, booking):
         if not hasattr(store, "project"):
@@ -75,7 +76,7 @@ def create_blueprint(store=None):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN" if request.endpoint == "glanz_booking.admin_page" and request.args.get("demo") == "1" else "DENY"
         return response
 
     @bp.get("/")
@@ -85,6 +86,22 @@ def create_blueprint(store=None):
     @bp.get("/admin")
     def admin_page():
         return send_from_directory(BASE, "admin.html")
+
+    @bp.get("/admin.js")
+    def admin_script():
+        return send_from_directory(BASE, "admin.js")
+
+    @bp.get("/admin.css")
+    def admin_style():
+        return send_from_directory(BASE, "admin.css")
+
+    @bp.get("/staff-demo.js")
+    def staff_demo_script():
+        return send_from_directory(BASE, "staff-demo.js")
+
+    @bp.get("/practice")
+    def staff_practice():
+        return send_from_directory(BASE, "practice.html")
 
     @bp.get("/reservation.html")
     def reservation_page():
@@ -158,38 +175,97 @@ def create_blueprint(store=None):
 
     @bp.get("/api/admin/state")
     def admin_state():
-        require_admin()
+        current = actor()
         state, etag = store.read()
+        current = staff.resolve(state, current)
         bookings = []
         for booking in state["bookings"].values():
+            slot = state["slots"][booking["slot_id"]]
+            if not staff.allowed(current, slot):
+                continue
             value = details(state, booking)
-            value["memo"] = booking.get("memo", "")
+            value.update(memo=booking.get("memo", ""), slot_id=booking["slot_id"],
+                         version=booking.get("version", 0), history=booking.get("history", []))
+            if current["role"] == "viewer":
+                value.pop("reservation_url", None)
+                value.pop("legacy_claim_url", None)
             bookings.append(value)
-        return {"slots": list(state["slots"].values()), "bookings": bookings, "migration": state["migration"], "revision": etag}
+        return {"slots": [s for s in state["slots"].values() if staff.allowed(current, s)], "bookings": bookings,
+                "migration": state["migration"] if current["role"] == "owner" else None, "revision": etag,
+                "actor": current, "intake_enabled": os.getenv("GLANZ_LINE_BOOKING_ENABLED", "false").lower() == "true"}
+
+    @bp.post("/api/admin/login")
+    def staff_login():
+        args = request.get_json(silent=True) or {}
+        if not isinstance(args, dict):
+            raise core.BookingError("ログイン情報を確認してください")
+        return staff.login(store, args.get("username"), args.get("password"), request.remote_addr)
+
+    @bp.get("/api/admin/staff")
+    def staff_list():
+        require_admin()
+        state, _ = store.read()
+        return {"accounts": [staff.public_account(a) for a in state.get("staff_accounts", {}).values()]}
+
+    @bp.post("/api/admin/staff")
+    def staff_create():
+        require_admin()
+        return staff.save_account(store, request.get_json(silent=True))
+
+    @bp.post("/api/admin/staff/<account_id>")
+    def staff_update(account_id):
+        require_admin()
+        return staff.save_account(store, request.get_json(silent=True), account_id)
+
+    @bp.post("/api/admin/password")
+    def staff_password():
+        args = request.get_json(silent=True) or {}
+        if not isinstance(args, dict):
+            raise core.BookingError("入力内容を確認してください")
+        return staff.change_password(store, actor(), args)
+
+    def saved_booking(booking):
+        state, _ = store.read()
+        current = state["bookings"][booking["id"]]
+        return {"ok": True, "booking_id": current["id"], "calendar_synced": project(state, current)}
+
+    @bp.post("/api/admin/bookings")
+    def desk_create():
+        return saved_booking(staff.create_booking(store, actor(), request.get_json(silent=True)))
+
+    @bp.post("/api/admin/bookings/<bid>")
+    def desk_edit(bid):
+        return saved_booking(staff.edit_booking(store, actor(), bid, request.get_json(silent=True)))
 
     @bp.post("/api/admin/slots")
     def admin_slots():
-        require_admin()
+        current = actor()
         try:
-            return {"slots": core.save_slots(store, request.get_json()["slots"])}
+            return {"slots": core.save_slots(store, request.get_json()["slots"],
+                    authorize=lambda state, slot: staff.authorize(state, current, slot))}
         except (KeyError, TypeError, ValueError):
             raise core.BookingError("予約枠の入力内容を確認してください")
 
     @bp.post("/api/admin/bookings/<bid>/cancel")
     def admin_cancel(bid):
-        require_admin()
-        booking = core.cancel_booking(store, bid, admin=True)
-        state, _ = store.read()
-        project(state, booking)
-        return {"ok": True}
+        args = request.get_json(silent=True) or {}
+        if not isinstance(args, dict):
+            raise core.BookingError("予約を確認してください")
+        return saved_booking(staff.cancel_booking(store, actor(), bid, args.get("expected_version")))
 
     @bp.post("/api/admin/sync-calendar")
     def sync_calendar():
         require_admin()
         state, _ = store.read()
-        future = [b for b in state["bookings"].values() if core.moment(state["slots"][b["slot_id"]]["starts_at"]) > core.now()]
-        successes = sum(project(state, b) for b in future)
-        return {"succeeded": successes, "pending": len(future) - successes}
+        args = request.get_json(silent=True) or {}
+        offset = args.get("offset", 0)
+        if type(offset) is not int or not 0 <= offset <= 5000:
+            raise core.BookingError("開始位置を確認してください")
+        future = sorted((b for b in state["bookings"].values() if core.moment(state["slots"][b["slot_id"]]["starts_at"]) > core.now()), key=lambda b: b["id"])
+        batch = future[offset:offset + 4]
+        successes = sum(project(state, b) for b in batch)
+        return {"succeeded": successes, "pending": len(batch) - successes, "total": len(future),
+                "next_offset": offset + 4 if offset + 4 < len(future) else None}
 
     @bp.post("/api/admin/link-legacy")
     def link_legacy():
@@ -240,8 +316,11 @@ def create_blueprint(store=None):
                         for key in ("user_hash", "linked_at", "link_method"):
                             if key in old:
                                 booking[key] = old[key]
+            accounts = deepcopy(state.get("staff_accounts", {}))
             state.clear()
             state.update(deepcopy(imported))
+            if accounts:
+                state["staff_accounts"] = accounts
             return {"slots": len(state["slots"]), "bookings": len(state["bookings"])}
         try:
             return transact(store, update)

@@ -195,13 +195,19 @@ class CalendarStore:
         start = datetime.fromisoformat(slot["starts_at"])
         cancelled = booking["status"] == "cancelled"
         content = ("【キャンセル】" if cancelled else "") + booking["name"] + "｜" + (slot["menu"] if slot["instructor"] == "スタジオ主催" else slot["instructor"] + " 個人レッスン")
+        marker = "\n\n【グランツ予約管理】\n"
+        original_description = (old or {}).get("description", "").split(marker, 1)[0]
+        description = original_description + marker + "人数: " + str(booking.get("party_size", 1))
+        if booking.get("memo"):
+            description += "\nスタッフ用メモ: " + booking["memo"]
         body = {"summary": content, "start": {"dateTime": start.isoformat()},
                 "end": {"dateTime": (start + timedelta(minutes=slot["duration"])).isoformat()},
+                "description": description,
                 "transparency": "transparent" if cancelled else "opaque",
                 "extendedProperties": {"private": {**(old or {}).get("extendedProperties", {}).get("private", {}),
                                                     "glanz_booking_id": booking["id"], "glanz_status": booking["status"]}}}
         if not old:
-            body.update(id=event_id, description="グランツ予約管理より登録。人数: " + str(booking.get("party_size", 1)), visibility="private")
+            body.update(id=event_id, visibility="private", reminders={"useDefault": False})
             operation = events.insert(calendarId=self.calendar_id(), body=body, sendUpdates="none")
         else:
             if all(old.get(k) == v for k, v in body.items()):

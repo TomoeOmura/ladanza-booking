@@ -161,7 +161,8 @@ def cancel_booking(store, bid, at=None, *, admin=False, user_hash=None):
         slot = state["slots"][booking["slot_id"]]
         if not admin and not cancellable(slot, at):
             raise BookingError("キャンセル受付期限を過ぎています。グランツ公式LINEのチャットへご連絡ください", 409)
-        booking.update(status="cancelled", cancelled_at=at.isoformat())
+        booking.update(status="cancelled", cancelled_at=at.isoformat(), version=booking.get("version", 0) + 1,
+                       updated_at=at.isoformat())
         return booking
     return transact(store, update)
 
@@ -171,7 +172,7 @@ def claim_booking(store, token, secret, user_hash):
         raise BookingError("LINEから引き継いでください", 403)
     def update(state):
         booking = authenticate(state, token, secret)
-        if not booking or booking.get("source") != "pochico":
+        if not booking or booking.get("source") not in {"pochico", "staff"}:
             raise BookingError("引き継ぐ予約を確認できません", 404)
         if booking.get("user_hash") and booking["user_hash"] != user_hash:
             raise BookingError("この予約は別のLINEアカウントに登録済みです", 409)
@@ -200,12 +201,14 @@ def link_verified_legacy(store, verified):
     return transact(store, update)
 
 
-def save_slots(store, payloads):
+def save_slots(store, payloads, *, authorize=None):
     if not isinstance(payloads, list) or not 1 <= len(payloads) <= 500:
         raise BookingError("予約枠は1〜500件で指定してください")
     slots = [validated_slot(p) for p in payloads]
     def update(state):
         for slot in slots:
+            if authorize:
+                authorize(state, slot)
             old = state["slots"].get(slot["id"])
             if old and occupied(state, slot["id"]) > slot["capacity"]:
                 raise BookingError("予約済み人数より少ない定員には変更できません", 409)

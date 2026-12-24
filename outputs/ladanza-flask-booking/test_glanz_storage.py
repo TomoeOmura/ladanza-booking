@@ -132,6 +132,26 @@ class CalendarPersistenceTests(unittest.TestCase):
         self.assertTrue(self.calendar.records[STATE_ID]['description'].startswith(MARKER))
         self.assertEqual(self.store.read()[0], value)
 
+    def test_projection_updates_name_people_time_without_duplicate_or_lost_notes(self):
+        booking = deepcopy(next(iter(self.data['bookings'].values())))
+        booking.update(legacy_calendar_event_id='legacy-event', name='変更後のお客様', party_size=2, memo='電話で日時変更')
+        slot = deepcopy(next(iter(self.data['slots'].values())))
+        self.calendar.save('legacy-event', {'description':'元の受付メモ','summary':'変更前','visibility':'private'})
+        self.store.project(booking, slot)
+        saved = self.calendar.records['legacy-event']
+        self.assertIn('変更後のお客様', saved['summary'])
+        self.assertIn('人数: 2', saved['description'])
+        self.assertIn('元の受付メモ', saved['description'])
+        booking.update(party_size=3, memo='人数を変更')
+        slot['starts_at']='2027-01-06T12:30:00+09:00'
+        self.store.project(booking, slot)
+        saved = self.calendar.records['legacy-event']
+        self.assertEqual(saved['description'].count('【グランツ予約管理】'),1)
+        self.assertIn('人数: 3',saved['description'])
+        self.assertNotIn('人数: 2',saved['description'])
+        self.assertEqual(saved['start']['dateTime'],slot['starts_at'])
+        self.assertEqual(set(self.calendar.records),{'legacy-event'})
+
     def test_incomplete_chunk_does_not_replace_existing_root(self):
         self.store.write(empty_state(), None)
         original = deepcopy(self.calendar.records[STATE_ID])
