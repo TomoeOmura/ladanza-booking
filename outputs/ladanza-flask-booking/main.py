@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 
 from line_notification import send_line_admin_notification
+from line_booking import register_line_booking
 import ticket_integration
 from studio_sessions import (
     CLOSED_DATES, JANUARY, LAST_PUBLISHED_DAY, LUNCH_DAY, PUBLISHED,
@@ -428,6 +429,7 @@ def reservation_lookup_file():
 @app.get("/reservation-tools.js")
 @app.get("/reservation-tools.css")
 @app.get("/reservation-lookup.js")
+@app.get("/line-booking-prefill.js")
 def reservation_assets():
     return send_from_directory(BASE, request.path.lstrip("/"))
 
@@ -495,13 +497,17 @@ def health():
 
 @app.get("/api/slots")
 def slots():
+    return slot_response(request.args)
+
+
+def slot_response(args):
     try:
         settings = get_settings()
     except Exception:
         app.logger.exception("Calendar-backed settings lookup failed")
         return jsonify({"detail": "予約設定を取得できません。時間をおいてお試しください"}), 503
-    instructor = request.args.get("instructor") or GROUP_INSTRUCTOR
-    menu_name = request.args.get("menu") or ("サロン" if instructor == GROUP_INSTRUCTOR else "個人レッスン 30分")
+    instructor = args.get("instructor") or GROUP_INSTRUCTOR
+    menu_name = args.get("menu") or ("サロン" if instructor == GROUP_INSTRUCTOR else "個人レッスン 30分")
     menu = settings["menus"].get(menu_name)
     if not menu or instructor not in INSTRUCTORS:
         return jsonify({"detail": "メニューまたは講師が正しくありません"}), 400
@@ -515,7 +521,7 @@ def slots():
         # Include the published January 27 meeting without opening later months early.
         max_days = min(62, max(31, (LAST_PUBLISHED_DAY - now.date()).days + 1))
     try:
-        days = min(max(int(request.args.get("days", 31)), 1), max_days)
+        days = min(max(int(args.get("days", 31)), 1), max_days)
     except ValueError:
         return jsonify({"detail": "表示日数が正しくありません"}), 400
     opening, closing_time = time(10, 0), time(22, 0)
@@ -1049,6 +1055,15 @@ def cancel(token):
     return {"ok": True, "status": "cancelled"}
 
 
+register_line_booking(
+    app,
+    settings_provider=lambda: get_settings(),
+    slots_provider=lambda args: app.make_response(slot_response(args)),
+    admin_required=lambda: admin_required(),
+)
+
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8000")), debug=os.getenv("FLASK_DEBUG") == "1")
+
 
