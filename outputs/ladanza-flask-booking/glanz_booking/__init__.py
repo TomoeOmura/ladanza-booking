@@ -14,6 +14,7 @@ from urllib.parse import quote
 from flask import Blueprint, Response, current_app, jsonify, request, send_from_directory
 
 from . import core, staff
+from .lesson_days import save_lesson_days
 from .line_booking import MENU_IDS, bot_identity, line_profile, public_url, register_line_booking
 from .reservation_cards import ReservationCards
 from .storage import CalendarStore, StateError, transact
@@ -246,6 +247,10 @@ def create_blueprint(store=None):
         except (KeyError, TypeError, ValueError):
             raise core.BookingError("予約枠の入力内容を確認してください")
 
+    @bp.post("/api/admin/lesson-days")
+    def admin_lesson_days():
+        return save_lesson_days(store, actor(), request.get_json(silent=True))
+
     @bp.post("/api/admin/bookings/<bid>/cancel")
     def admin_cancel(bid):
         args = request.get_json(silent=True) or {}
@@ -317,10 +322,13 @@ def create_blueprint(store=None):
                             if key in old:
                                 booking[key] = old[key]
             accounts = deepcopy(state.get("staff_accounts", {}))
+            lesson_slots = {sid: deepcopy(state["slots"][sid]) for sid in state.get("staff_lesson_slots", []) if sid in state["slots"]}
             state.clear()
             state.update(deepcopy(imported))
             if accounts:
                 state["staff_accounts"] = accounts
+            state["slots"].update(lesson_slots)
+            state["staff_lesson_slots"] = list(lesson_slots)
             return {"slots": len(state["slots"]), "bookings": len(state["bookings"])}
         try:
             return transact(store, update)
