@@ -10,7 +10,7 @@ import re
 import secrets
 import time
 from collections import OrderedDict
-from datetime import date
+from datetime import date, datetime, timezone
 from threading import Lock
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -324,6 +324,8 @@ def event_selection(event):
         return None
     if event.get("type") == "message":
         message = event.get("message", {})
+        if message.get("type") == "text" and message.get("text", "").strip() == "グランツ接続確認":
+            return {"a": "connection_test"}
         if message.get("type") == "text":
             claim = re.fullmatch(r"\[予約の引き継ぎ\]\s+([0-9a-f]{32}\.[0-9a-f]{64})", message.get("text", "").strip())
             if claim:
@@ -341,6 +343,7 @@ def event_selection(event):
 
 def register_line_booking(app, *, settings_provider, slots_provider, admin_required, booking_provider=None, lookup_provider=None):
     cards = BookingCards(settings_provider, slots_provider, booking_provider, lookup_provider)
+    last_webhook = {}
 
     @app.get("/api/admin/line-booking/status")
     def line_booking_status():
@@ -348,7 +351,8 @@ def register_line_booking(app, *, settings_provider, slots_provider, admin_requi
             return jsonify({"detail": "認証が必要です"}), 401
         token = os.getenv("GLANZ_LINE_CHANNEL_ACCESS_TOKEN", "")
         result = {"enabled": enabled(), "secret_configured": bool(os.getenv("GLANZ_LINE_CHANNEL_SECRET")),
-                  "token_configured": bool(token), "expected_account": EXPECTED_ACCOUNT, "webhook_path": WEBHOOK_PATH}
+                  "token_configured": bool(token), "expected_account": EXPECTED_ACCOUNT, "webhook_path": WEBHOOK_PATH,
+                  "last_webhook": dict(last_webhook) or None}
         if request.args.get("verify") == "1" and token:
             try:
                 info = bot_identity(token)
@@ -376,9 +380,20 @@ def register_line_booking(app, *, settings_provider, slots_provider, admin_requi
                 raise ValueError("invalid events")
         except (ValueError, KeyError, TypeError):
             return jsonify({"detail": "Invalid payload"}), 400
-        if not events or not enabled():
+        if not events:
             return jsonify({"ok": True})
         token = os.getenv("GLANZ_LINE_CHANNEL_ACCESS_TOKEN", "")
+        try:
+            info = bot_identity(token)
+        except Exception:
+            return jsonify({"detail": "LINE account could not be verified"}), 503
+        if payload.get("destination") != info["userId"]:
+            return jsonify({"detail": "Unexpected LINE account"}), 403
+        # Keep only operational metadata, never message text, user IDs or reply tokens.
+        last_webhook.clear()
+        last_webhook.update(received_at=datetime.now(timezone.utc).isoformat(),
+                            mode=events[-1].get("mode", "unknown"),
+                            can_reply=bool(events[-1].get("replyToken")) and events[-1].get("mode") != "standby")
         failed = False
         for event in events:
             try:
@@ -386,6 +401,8 @@ def register_line_booking(app, *, settings_provider, slots_provider, admin_requi
             except (ValueError, TypeError, AttributeError):
                 selection = {"a": "invalid"}
             if selection is None or not event.get("replyToken"):
+                continue
+            if not enabled() and selection.get("a") != "connection_test":
                 continue
             key = event.get("webhookEventId") or event["replyToken"]
             with _cache_lock:
@@ -395,13 +412,10 @@ def register_line_booking(app, *, settings_provider, slots_provider, admin_requi
                 if key in _delivered:
                     continue
             try:
-                if not token:
-                    raise ValueError("missing access token")
-                info = bot_identity(token)
-                if payload.get("destination") != info["userId"]:
-                    return jsonify({"detail": "Unexpected LINE account"}), 403
                 try:
-                    message = cards.respond(selection, user_id=event.get("source", {}).get("userId"))
+                    message = ({"type": "text", "text": "グランツの新しい予約システムとの接続を確認できました。この確認で予約は作成・変更されません。"}
+                               if selection.get("a") == "connection_test" else
+                               cards.respond(selection, user_id=event.get("source", {}).get("userId")))
                 except ProfileError:
                     message = {"type": "text", "text": "LINEの表示名を確認できないため、この操作を進められません。時間をおいて、もう一度同じボタンを押してください。"}
                 except ValueError:
