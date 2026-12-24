@@ -1,0 +1,43 @@
+/* Isolated practice data. This adapter never calls a booking API. */
+'use strict';
+if (new URLSearchParams(location.search).get('demo') === '1') {
+  window.glanzDemo = (() => {
+    let counter = 100;
+    const id = () => (++counter).toString(16).padStart(32, '0');
+    const day = offset => {const local=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo'}).format(new Date());const d=new Date(local+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+offset);return d.toISOString().slice(0,10);};
+    const slots = [];
+    for (const offset of [0,1,2]) {
+      for (const teacher of ['大村 尊','大村 友恵','村松 樹']) {
+        for (const time of ['16:00','16:30','17:00']) slots.push({id:id(),menu:'個人レッスン 30分',instructor:teacher,starts_at:day(offset)+'T'+time+':00+09:00',duration:30,capacity:1,enabled:true,session:{}});
+      }
+      slots.push({id:id(),menu:'サロンドグランツ',instructor:'スタジオ主催',starts_at:day(offset)+'T12:30:00+09:00',duration:180,capacity:20,enabled:true,session:{fee:'練習用の料金表示'}});
+    }
+    const bookings = [
+      {id:id(),slot_id:slots[19].id,name:'練習用のお客様 A',party_size:2,memo:'お電話での代理予約（練習用）',version:1,status:'confirmed',source:'staff',history:[]},
+      {id:id(),slot_id:slots[10].id,name:'練習用のお客様 B',party_size:1,memo:'',version:1,status:'confirmed',source:'staff',history:[]}
+    ];
+    const requests = new Map();
+    const count = sid => bookings.filter(b=>b.slot_id===sid&&b.status==='confirmed').reduce((n,b)=>n+b.party_size,0);
+    const detail = b => ({...b,...Object.fromEntries(['menu','instructor','starts_at','session'].map(k=>[k,slots.find(s=>s.id===b.slot_id)[k]])),line_linked:false});
+    function change(b, action, before) {b.history.push({at:new Date().toISOString(),actor:'練習中のスタッフ',action,before,after:{slot_id:b.slot_id,name:b.name,party_size:b.party_size,memo:b.memo,status:b.status}});b.version++;}
+    return {async request(path,method,body) {
+      if(path==='/api/admin/state')return structuredClone({slots,bookings:bookings.map(detail),actor:{id:'practice',name:'練習中のスタッフ',role:'reception'},migration:null,intake_enabled:true});
+      if(path==='/api/admin/bookings'&&requests.has(body.request_id))return {ok:true,calendar_synced:true,booking_id:requests.get(body.request_id)};
+      if(path.startsWith('/api/admin/bookings')&&method==='POST'){
+        const bid=path.split('/')[4],existing=bookings.find(b=>b.id===bid);
+        if(path.endsWith('/cancel')){if(!existing)throw Error('練習用の予約が見つかりません。');const before=structuredClone(existing);existing.status='cancelled';change(existing,'予約をキャンセル',before);return {ok:true,calendar_synced:true};}
+        const slot=slots.find(s=>s.id===body.slot_id);if(!slot)throw Error('予約時間を選んでください。');
+        const held=existing?.slot_id===slot.id?existing.party_size:0;
+        if(!slot.enabled||count(slot.id)-held+body.party_size>slot.capacity)throw Error('人数が空き枠を超えています。');
+        if(existing){const before=structuredClone(existing);Object.assign(existing,{slot_id:body.slot_id,name:body.name,party_size:body.party_size,memo:body.memo});change(existing,'予約を変更',before);}
+        else {const b={id:id(),slot_id:body.slot_id,name:body.name,party_size:body.party_size,memo:body.memo,status:'confirmed',source:'staff',version:0,history:[]};change(b,'予約を追加',null);bookings.push(b);requests.set(body.request_id,b.id);}
+        return {ok:true,calendar_synced:true};
+      }
+      if(path==='/api/admin/slots'&&method==='POST'){
+        for(const input of body.slots){const existing=slots.find(s=>s.starts_at===input.starts_at&&s.instructor===input.instructor&&s.menu===input.menu);if(existing&&count(existing.id)>input.capacity)throw Error('予約済みの人数より定員を少なくできません。');}
+        for(const input of body.slots){const existing=slots.find(s=>s.starts_at===input.starts_at&&s.instructor===input.instructor&&s.menu===input.menu);if(existing)Object.assign(existing,input);else slots.push({id:id(),enabled:true,...input});}return {ok:true};
+      }
+      throw Error('この操作は練習画面では利用できません。');
+    }};
+  })();
+}
