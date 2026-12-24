@@ -239,6 +239,33 @@ class GlanzTests(unittest.TestCase):
         r=self.client.post('/glanz/api/admin/import',json={},headers={'Authorization':'Bearer test-admin'})
         self.assertEqual(r.status_code,409)
 
+    def test_prelaunch_connection_probe_reports_mode_without_booking(self):
+        replies=[]
+        bot='U'+'b'*32
+        def api(path, token, payload=None):
+            if path=='/info': return {'basicId':'@145eaybu','userId':bot}
+            if path=='/message/reply': replies.append(payload); return {}
+            raise AssertionError(path)
+        def post(text, mode='active', destination=bot):
+            event={'type':'message','mode':mode,'source':{'type':'user','userId':'U'+'a'*32},'message':{'type':'text','text':text}}
+            if mode!='standby': event['replyToken']=text
+            body=json.dumps({'destination':destination,'events':[event]}).encode()
+            signature=base64.b64encode(hmac.new(b'test-glanz-secret',body,hashlib.sha256).digest()).decode()
+            return self.client.post('/glanz/line/webhook',data=body,headers={'X-Line-Signature':signature})
+        with patch.dict(os.environ,{'GLANZ_LINE_BOOKING_ENABLED':'false'}),patch.object(line,'line_api',side_effect=api):
+            self.assertEqual(post('グランツ接続確認').status_code,200)
+            self.assertEqual(len(replies),1)
+            post('[予約を希望]')
+            self.assertEqual(len(replies),1)
+            self.assertEqual(self.store.state['bookings'],{})
+            self.assertEqual(post('グランツ接続確認','standby').status_code,200)
+            status=self.client.get('/glanz/api/admin/line-booking/status',headers={'Authorization':'Bearer test-admin'}).get_json()
+            self.assertEqual(status['last_webhook']['mode'],'standby')
+            self.assertFalse(status['last_webhook']['can_reply'])
+            self.assertEqual(set(status['last_webhook']),{'received_at','mode','can_reply'})
+            self.assertEqual(post('グランツ接続確認',destination='U'+'c'*32).status_code,403)
+            self.assertEqual(len(replies),1)
+
 
 if __name__ == '__main__':
     unittest.main()
