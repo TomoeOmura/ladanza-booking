@@ -16,7 +16,7 @@ from flask import Blueprint, Response, current_app, jsonify, request, send_from_
 from . import core
 from .line_booking import MENU_IDS, bot_identity, line_profile, public_url, register_line_booking
 from .reservation_cards import ReservationCards
-from .storage import CalendarStore, transact
+from .storage import CalendarStore, StateError, transact
 from .migration import validate_import
 
 BASE = Path(__file__).resolve().parent
@@ -64,6 +64,11 @@ def create_blueprint(store=None):
     @bp.errorhandler(core.BookingError)
     def booking_error(exc):
         return jsonify({"detail": str(exc)}), exc.status
+
+    @bp.errorhandler(StateError)
+    def state_error(exc):
+        current_app.logger.warning("Glanz stored data could not be verified")
+        return jsonify({"detail": "予約データを読み込めません。管理者による確認が必要です"}), 503
 
     @bp.after_request
     def headers(response):
@@ -238,7 +243,12 @@ def create_blueprint(store=None):
             state.clear()
             state.update(deepcopy(imported))
             return {"slots": len(state["slots"]), "bookings": len(state["bookings"])}
-        return transact(store, update)
+        try:
+            return transact(store, update)
+        except StateError:
+            if not hasattr(store, "recover_truncated_import"):
+                raise
+            return store.recover_truncated_import(imported)
 
     @bp.get("/api/admin/export")
     def admin_export():

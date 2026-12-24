@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import os
+import re
 import zlib
 from copy import deepcopy
 from datetime import datetime, timedelta
@@ -14,9 +16,17 @@ from google_calendar import service
 
 STATE_ID = "61a026e5e771060001"
 MARKER = "GLANZ_BOOKING_V1\n"
+MANIFEST_MARKER = "GLANZ_BOOKING_V2\n"
+CHUNK_MARKER = "GLANZ_BOOKING_CHUNK_V1\n"
+CHUNK_SIZE = 6000
+MAX_ENCODED = 300_000
 
 
 class Conflict(Exception):
+    pass
+
+
+class StateError(ValueError):
     pass
 
 
@@ -29,22 +39,56 @@ def encode(state):
     if len(raw) > 1_000_000:
         raise ValueError("Booking archive required")
     value = MARKER + base64.b64encode(zlib.compress(raw, 9)).decode()
-    if len(value) > 300_000:
+    if len(value) > MAX_ENCODED:
         raise ValueError("Booking archive required")
     return value
 
 
 def decode(value):
-    if not value.startswith(MARKER):
-        raise ValueError("Unrecognized calendar state")
-    inflater = zlib.decompressobj()
-    raw = inflater.decompress(base64.b64decode(value[len(MARKER):], validate=True), 1_000_001)
-    if len(raw) > 1_000_000 or not inflater.eof:
-        raise ValueError("Invalid calendar state")
-    state = json.loads(raw)
-    if state.get("version") != 1 or not isinstance(state.get("slots"), dict) or not isinstance(state.get("bookings"), dict):
-        raise ValueError("Invalid calendar state")
-    return state
+    try:
+        if not isinstance(value, str) or not value.startswith(MARKER) or len(value) > MAX_ENCODED:
+            raise StateError("Unrecognized calendar state")
+        inflater = zlib.decompressobj()
+        raw = inflater.decompress(base64.b64decode(value[len(MARKER):], validate=True), 1_000_001)
+        if len(raw) > 1_000_000 or not inflater.eof or inflater.unused_data:
+            raise StateError("Invalid calendar state")
+        state = json.loads(raw)
+        if not isinstance(state, dict) or state.get("version") != 1 or not isinstance(state.get("slots"), dict) or not isinstance(state.get("bookings"), dict):
+            raise StateError("Invalid calendar state")
+        return state
+    except (binascii.Error, zlib.error, UnicodeError, json.JSONDecodeError) as exc:
+        raise StateError("Invalid calendar state") from exc
+
+
+def _digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _event_body(event_id, description, *, chunk=False):
+    return {"id": event_id, "description": description,
+            "summary": "【グランツ予約システム設定】編集しないでください",
+            "start": {"dateTime": "2000-01-01T00:00:00+09:00"},
+            "end": {"dateTime": "2000-01-01T00:01:00+09:00"},
+            "transparency": "transparent", "visibility": "private",
+            "reminders": {"useDefault": False},
+            "extendedProperties": {"private": {"source": "glanz-booking-chunk" if chunk else "glanz-booking-state"}}}
+
+
+def _batch(client, operations, *, existing_ok=False):
+    results, errors = {}, []
+    def received(key, result, error):
+        if error:
+            if not (existing_ok and isinstance(error, HttpError) and error.resp.status == 409):
+                errors.append(error)
+        else:
+            results[key] = result
+    batch = client.new_batch_http_request(callback=received)
+    for key, operation in operations.items():
+        batch.add(operation, request_id=key)
+    batch.execute()
+    if errors:
+        raise errors[0]
+    return results
 
 
 class CalendarStore:
@@ -55,35 +99,86 @@ class CalendarStore:
         return value
 
     def read(self):
+        client = service()
         try:
-            event = service().events().get(calendarId=self.calendar_id(), eventId=STATE_ID).execute()
+            event = client.events().get(calendarId=self.calendar_id(), eventId=STATE_ID).execute()
         except HttpError as exc:
             if exc.resp.status == 404:
                 return empty_state(), None
             raise
         if event.get("status") == "cancelled":
             raise RuntimeError("Booking state is unavailable")
-        return decode(event.get("description", "")), event["etag"]
+        value = event.get("description", "")
+        if value.startswith(MANIFEST_MARKER):
+            try:
+                manifest = json.loads(value[len(MANIFEST_MARKER):])
+                parts = manifest["parts"]
+                if (not isinstance(parts, list) or not 1 <= len(parts) <= 50
+                        or any(not isinstance(p, str) or not re.fullmatch(r"[0-9a-f]{64}", p) for p in parts)
+                        or type(manifest["length"]) is not int or not 1 <= manifest["length"] <= MAX_ENCODED):
+                    raise StateError("Invalid calendar manifest")
+                operations = {p: client.events().get(calendarId=self.calendar_id(), eventId="61c" + p) for p in parts}
+                chunks = _batch(client, operations)
+                payloads = []
+                for p in parts:
+                    chunk = chunks[p]
+                    text = chunk.get("description", "")
+                    if chunk.get("status") == "cancelled" or not text.startswith(CHUNK_MARKER):
+                        raise StateError("Missing calendar chunk")
+                    payload = text[len(CHUNK_MARKER):]
+                    if len(payload) > CHUNK_SIZE or _digest(payload) != p:
+                        raise StateError("Invalid calendar chunk")
+                    payloads.append(payload)
+                value = "".join(payloads)
+                if len(value) != manifest["length"] or _digest(value) != manifest["sha256"]:
+                    raise StateError("Incomplete calendar state")
+            except (KeyError, TypeError, json.JSONDecodeError) as exc:
+                raise StateError("Invalid calendar manifest") from exc
+        return decode(value), event["etag"]
 
     def write(self, state, etag):
-        events = service().events()
-        body = {"description": encode(state)}
+        client = service()
+        events = client.events()
+        value = encode(state)
+        if len(value) > CHUNK_SIZE:
+            payloads = [value[i:i + CHUNK_SIZE] for i in range(0, len(value), CHUNK_SIZE)]
+            parts = [_digest(p) for p in payloads]
+            bodies = {p: _event_body("61c" + p, CHUNK_MARKER + payload, chunk=True) for p, payload in zip(parts, payloads)}
+            # Immutable parts become visible only when the root ETag update succeeds.
+            _batch(client, {p: events.insert(calendarId=self.calendar_id(), body=b, sendUpdates="none") for p, b in bodies.items()}, existing_ok=True)
+            saved = _batch(client, {p: events.get(calendarId=self.calendar_id(), eventId="61c" + p) for p in bodies})
+            if any(saved[p].get("status") == "cancelled" or saved[p].get("description") != b["description"] for p, b in bodies.items()):
+                raise StateError("Calendar did not retain the complete state")
+            value = MANIFEST_MARKER + json.dumps({"parts": parts, "length": len(value), "sha256": _digest(value)}, separators=(",", ":"))
+        body = {"description": value}
         if etag is None:
-            body.update({"id": STATE_ID, "summary": "【グランツ予約システム設定】編集しないでください",
-                         "start": {"dateTime": "2000-01-01T00:00:00+09:00"},
-                         "end": {"dateTime": "2000-01-01T00:01:00+09:00"},
-                         "transparency": "transparent", "visibility": "private",
-                         "extendedProperties": {"private": {"source": "glanz-booking-state"}}})
+            body = _event_body(STATE_ID, value)
             operation = events.insert(calendarId=self.calendar_id(), body=body, sendUpdates="none")
         else:
             operation = events.patch(calendarId=self.calendar_id(), eventId=STATE_ID, body=body, sendUpdates="none")
             operation.headers["If-Match"] = etag
         try:
-            return operation.execute()
+            result = operation.execute()
+            if result.get("description") != value:
+                raise StateError("Calendar did not retain the complete state")
+            return result
         except HttpError as exc:
             if exc.resp.status in (409, 412):
                 raise Conflict from exc
             raise
+
+    def recover_truncated_import(self, state):
+        """Only repair the exact, still-disabled V1 import that Calendar truncated."""
+        if os.getenv("GLANZ_LINE_BOOKING_ENABLED", "false").lower() == "true":
+            raise StateError("Import recovery is unavailable after launch")
+        event = service().events().get(calendarId=self.calendar_id(), eventId=STATE_ID).execute()
+        value = event.get("description", "")
+        expected = encode(state)
+        if (event.get("status") == "cancelled" or not value.startswith(MARKER)
+                or len(value) != 8192 or len(expected) <= len(value) or expected[:len(value)] != value):
+            raise StateError("The original import file is required")
+        self.write(state, event["etag"])
+        return {"slots": len(state["slots"]), "bookings": len(state["bookings"])}
 
     def project(self, booking, slot):
         """Calendar display is a projection; CAS state above remains authoritative."""
