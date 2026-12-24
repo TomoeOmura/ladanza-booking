@@ -38,6 +38,7 @@ async function refresh(){data=await api('/api/admin/state');q('#workspace').hidd
 function inView(item){const dateOK=future?new Date(item.starts_at)>new Date():item.starts_at.slice(0,10)===q('#day').value;return dateOK&&(!q('#teacher-filter').value||resourceName(item)===q('#teacher-filter').value);}
 function occupied(sid){return data.bookings.filter(b=>b.slot_id===sid&&b.status==='confirmed').reduce((n,b)=>n+(b.party_size||1),0);}
 function render(){
+ q('#new-lesson-days').hidden=!canWrite();
  const search=q('#search').value.trim().normalize('NFKC').toLocaleLowerCase();
  const bookings=data.bookings.filter(b=>inView(b)&&(q('#status-filter').value==='all'||b.status==='confirmed')&&(!search||b.name.normalize('NFKC').toLocaleLowerCase().includes(search))).sort((a,b)=>a.starts_at.localeCompare(b.starts_at)||a.name.localeCompare(b.name,'ja'));
  const slots=data.slots.filter(inView).sort((a,b)=>a.starts_at.localeCompare(b.starts_at)||a.instructor.localeCompare(b.instructor,'ja'));
@@ -88,5 +89,61 @@ q('#sync').onclick=()=>run(()=>busy(q('#sync'),async()=>{let offset=0,succeeded=
 q('#export').onclick=()=>run(()=>busy(q('#export'),async()=>{if(demo)throw Error('練習画面では保存できません。');const response=await fetch(base+'/api/admin/export',{headers:{Authorization:'Bearer '+key},cache:'no-store'});if(!response.ok)throw Error('保存できませんでした。ログイン状態を確認してください。');const url=URL.createObjectURL(await response.blob()),a=node('a');a.href=url;a.download='グランツ_予約一覧_'+today()+'.csv';a.click();URL.revokeObjectURL(url);say('予約一覧と専用リンクを保存しました。リンクは予約者様だけにお渡しください。');}));
 q('#link-legacy').onclick=()=>run(()=>busy(q('#link-legacy'),async()=>{if(!confirm('以前の予約の予約者IDを照合しますか？'))return;let offset=0,result;do{result=await api('/api/admin/link-legacy','POST',{offset});q('#line-info').textContent='予約者の照合中：'+result.customers_checked+' / '+result.total_customers+'名';offset=result.next_offset;}while(offset!==null);await refresh();q('#line-info').textContent='LINEへ引継ぎ済み：'+result.bookings_linked+'件 ／ 専用リンクで引継ぎが必要：'+result.bookings_unlinked+'件';}));
 q('#import').onclick=()=>run(()=>busy(q('#import'),async()=>{const file=q('#import-file').files[0];if(!file)throw Error('移行用JSONファイルを選んでください。');const body=JSON.parse(await file.text());if(!confirm('予約枠 '+Object.keys(body.slots||{}).length+'件・予約 '+Object.keys(body.bookings||{}).length+'件を取り込みますか？'))return;const result=await api('/api/admin/import','POST',body);await refresh();say('取り込み完了：'+result.slots+'枠・'+result.bookings+'件');}));
+let lessonMonth='', lessonDays=new Map(), lessonPlan=null;
+const lessonDateLabel=date=>new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',weekday:'short'}).format(new Date(date+'T00:00:00+09:00'));
+function lessonDates(){
+ if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(lessonMonth))return [];
+ const [year,month]=lessonMonth.split('-').map(Number),last=new Date(Date.UTC(year,month,0)).getUTCDate();
+ return Array.from({length:last},(_,i)=>lessonMonth+'-'+String(i+1).padStart(2,'0'));
+}
+function lessonMinutes(value){if(!/^([01]\d|2[0-3]):(00|30)$/.test(value))throw Error('時間は30分単位で指定してください。');return +value.slice(0,2)*60+(+value.slice(3));}
+function lessonEntries(){return [...lessonDays].sort(([a],[b])=>a.localeCompare(b)).map(([date,times])=>({date,...times}));}
+function lessonSummary(){
+ let count=0,valid=true;for(const item of lessonEntries()){try{const length=lessonMinutes(item.end)-lessonMinutes(item.start);if(length<=0)throw Error();count+=length/30;}catch{valid=false;}}
+ q('#lesson-summary').textContent=lessonDays.size+'日を選択'+(valid?' ／ '+count+'枠（1枠30分）':' ／ 時間を確認してください');
+ q('#lesson-preview').disabled=!lessonDays.size;
+}
+function renderLessonCalendar(){
+ const calendar=q('#lesson-calendar');calendar.replaceChildren();
+ const dates=lessonDates();if(dates.length){const offset=new Date(dates[0]+'T00:00:00Z').getUTCDay();for(let i=0;i<offset;i++){const blank=node('span');blank.setAttribute('aria-hidden','true');calendar.append(blank);}}
+ for(const date of dates){const button=node('button',String(+date.slice(8)),'quiet');button.type='button';button.dataset.date=date;button.setAttribute('aria-label',date.replace(/-/g,'/')+' '+lessonDateLabel(date));button.setAttribute('aria-pressed',String(lessonDays.has(date)));button.disabled=date<today();button.onclick=()=>{if(lessonDays.has(date))lessonDays.delete(date);else lessonDays.set(date,{start:q('#lesson-start').value,end:q('#lesson-end').value});renderLessonCalendar();renderLessonSelected();q('#lesson-calendar').querySelector('[data-date="'+date+'"]').focus();};calendar.append(button);}
+ for(const button of all('#lesson-weekdays button')){const selectable=dates.filter(date=>date>=today()&&new Date(date+'T00:00:00Z').getUTCDay()===+button.dataset.weekday);button.disabled=!selectable.length;button.setAttribute('aria-pressed',String(selectable.length>0&&selectable.every(date=>lessonDays.has(date))));}
+}
+function renderLessonSelected(){
+ const selected=q('#lesson-selected');selected.replaceChildren();
+ for(const item of lessonEntries()){
+  const row=node('div',undefined,'lesson-day-row'),top=node('div',undefined,'card-top');top.append(node('strong',lessonDateLabel(item.date)));
+  const remove=node('button','外す','quiet');remove.type='button';remove.setAttribute('aria-label',lessonDateLabel(item.date)+'を選択から外す');remove.onclick=()=>{lessonDays.delete(item.date);renderLessonCalendar();renderLessonSelected();q('#lesson-calendar').querySelector('[data-date="'+item.date+'"]').focus();};top.append(remove);row.append(top);
+  const fields=node('div',undefined,'form-grid');for(const [field,label] of [['start','開始時間'],['end','終了時間']]){const group=node('label',label),input=node('input');input.type='time';input.step='1800';input.required=true;input.value=item[field];input.dataset.date=item.date;input.dataset.field=field;input.setAttribute('aria-label',lessonDateLabel(item.date)+'の'+label);input.oninput=input.onchange=()=>{lessonDays.get(item.date)[field]=input.value;lessonSummary();};group.append(input);fields.append(group);}row.append(fields);selected.append(row);
+ }
+ if(!lessonDays.size)selected.append(node('p','上のカレンダーから受付日を選んでください。','subtle'));
+ lessonSummary();
+}
+for(const [i,label] of [...'日月火水木金土'].entries()){
+ const button=node('button',label,'quiet');button.type='button';button.dataset.weekday=i;button.setAttribute('aria-label',label+'曜日をまとめて選択');button.onclick=()=>{const dates=lessonDates().filter(date=>date>=today()&&new Date(date+'T00:00:00Z').getUTCDay()===i),remove=dates.every(date=>lessonDays.has(date));for(const date of dates){if(remove)lessonDays.delete(date);else if(!lessonDays.has(date))lessonDays.set(date,{start:q('#lesson-start').value,end:q('#lesson-end').value});}renderLessonCalendar();renderLessonSelected();};q('#lesson-weekdays').append(button);
+}
+q('#new-lesson-days').onclick=()=>{
+ q('#lesson-days-form').reset();lessonDays.clear();lessonPlan=null;lessonMonth=q('#day').value.slice(0,7)||today().slice(0,7);q('#lesson-month').value=lessonMonth;q('#lesson-month').min=today().slice(0,7);
+ options(q('#lesson-teacher'),resources().filter(v=>v!==salon).map(v=>[v,v]));if(teachers.includes(q('#teacher-filter').value))q('#lesson-teacher').value=q('#teacher-filter').value;
+ q('#lesson-error').textContent='';q('#lesson-times').open=false;q('#lesson-days-edit').hidden=false;q('#lesson-days-review').hidden=true;renderLessonCalendar();renderLessonSelected();openDialog('lesson-days-dialog');
+};
+q('#lesson-month').onchange=()=>{const next=q('#lesson-month').value;if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(next)||next<today().slice(0,7)){q('#lesson-error').textContent='今月以降の対象月を選んでください。';q('#lesson-month').value=lessonMonth;return;}if(next===lessonMonth)return;if(lessonDays.size&&!confirm('月を変えると、いま選択している受付日を解除します。変更しますか？')){q('#lesson-month').value=lessonMonth;return;}lessonMonth=next;lessonDays.clear();q('#lesson-error').textContent='';renderLessonCalendar();renderLessonSelected();};
+q('#lesson-apply').onclick=()=>{for(const [date] of lessonDays)lessonDays.set(date,{start:q('#lesson-start').value,end:q('#lesson-end').value});renderLessonSelected();};
+q('#lesson-clear').onclick=()=>{lessonDays.clear();renderLessonCalendar();renderLessonSelected();};
+q('#lesson-back').onclick=()=>{lessonPlan=null;q('#lesson-days-review').hidden=true;q('#lesson-days-edit').hidden=false;q('#lesson-preview').focus();};
+q('#lesson-days-form').onsubmit=event=>{
+ event.preventDefault();run(async()=>{
+  if(!canWrite())throw Error('この操作を行う権限がありません。');
+  if(q('#lesson-days-review').hidden){
+   const days=lessonEntries();if(!days.length)throw Error('受付日を選んでください。');
+   let total=0,existing=0;const teacher=q('#lesson-teacher').value,known=new Set(data.slots.filter(s=>s.menu===privateMenu&&s.instructor===teacher).map(s=>s.starts_at));
+   for(const item of days){const start=lessonMinutes(item.start),end=lessonMinutes(item.end);if(end<=start)throw Error(lessonDateLabel(item.date)+'：終了時間は開始時間より後にしてください。');if(new Date(item.date+'T'+item.start+':00+09:00')<=new Date())throw Error(lessonDateLabel(item.date)+'：これからの受付時間を指定してください。');for(let time=start;time<end;time+=30){total++;if(known.has(item.date+'T'+String(Math.floor(time/60)).padStart(2,'0')+':'+String(time%60).padStart(2,'0')+':00+09:00'))existing++;}}
+   lessonPlan={instructor:teacher,month:lessonMonth,days};q('#lesson-review-summary').textContent=teacher+' ／ '+lessonMonth.replace('-','年')+'月\n'+days.length+'日・'+total+'枠（新規 '+(total-existing)+'枠、登録済み '+existing+'枠）';q('#lesson-review-list').replaceChildren(...days.map(item=>node('li',lessonDateLabel(item.date)+'　'+item.start+'〜'+item.end)));
+   q('#lesson-days-edit').hidden=true;q('#lesson-days-review').hidden=false;q('#lesson-save').focus();return;
+  }
+  await busy(q('#lesson-save'),async()=>{if(!lessonPlan)throw Error('登録内容を確認してください。');const plan=lessonPlan,result=await api('/api/admin/lesson-days','POST',plan);closeDialog('lesson-days-dialog');q('#day').value=plan.days[0].date;future=false;await refresh();q('#teacher-filter').value=plan.instructor;render();setTab('availability');say(plan.instructor+'：'+result.days+'日分の受付日を登録しました。新規 '+result.created+'枠、登録済み '+result.existing+'枠はそのままです。');lessonDays.clear();lessonPlan=null;});
+ },'#lesson-error');
+};
+q('#logout').addEventListener('click',()=>{lessonDays.clear();lessonPlan=null;});
 if(demo){q('#practice-link').hidden=true;future=true;run(refresh);}
 })();

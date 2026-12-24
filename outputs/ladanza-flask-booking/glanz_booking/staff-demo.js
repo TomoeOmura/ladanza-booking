@@ -33,6 +33,11 @@ if (new URLSearchParams(location.search).get('demo') === '1') {
         else {const b={id:id(),slot_id:body.slot_id,name:body.name,party_size:body.party_size,memo:body.memo,status:'confirmed',source:'staff',version:0,history:[]};change(b,'予約を追加',null);bookings.push(b);requests.set(body.request_id,b.id);}
         return {ok:true,calendar_synced:true};
       }
+      if(path==='/api/admin/lesson-days'&&method==='POST'){
+        let created=0,existing=0;
+        for(const item of body.days){const start=new Date(item.date+'T'+item.start+':00+09:00'),end=new Date(item.date+'T'+item.end+':00+09:00');for(let time=start;time<end;time=new Date(time.getTime()+30*60000)){const hour=String(new Date(time.getTime()+9*3600000).getUTCHours()).padStart(2,'0'),minute=String(time.getUTCMinutes()).padStart(2,'0'),starts_at=item.date+'T'+hour+':'+minute+':00+09:00';if(slots.some(s=>s.instructor===body.instructor&&s.menu==='個人レッスン 30分'&&s.starts_at===starts_at))existing++;else{slots.push({id:id(),menu:'個人レッスン 30分',instructor:body.instructor,starts_at,duration:30,capacity:1,enabled:true,session:{}});created++;}}}
+        return {created,existing,total:created+existing,days:body.days.length};
+      }
       if(path==='/api/admin/slots'&&method==='POST'){
         for(const input of body.slots){const existing=slots.find(s=>s.starts_at===input.starts_at&&s.instructor===input.instructor&&s.menu===input.menu);if(existing&&count(existing.id)>input.capacity)throw Error('予約済みの人数より定員を少なくできません。');}
         for(const input of body.slots){const existing=slots.find(s=>s.starts_at===input.starts_at&&s.instructor===input.instructor&&s.menu===input.menu);if(existing)Object.assign(existing,input);else slots.push({id:id(),enabled:true,...input});}return {ok:true};

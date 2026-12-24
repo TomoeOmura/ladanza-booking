@@ -24,6 +24,14 @@ Calendar projections update the name, date, party size and staff memo while reta
 
 Validation: `python -m unittest discover -p 'test_*.py'`; `node tests/glanz-ui.cjs`; `node tests/glanz-staff-ui.cjs` with jsdom in the test environment. Password/session references: https://werkzeug.palletsprojects.com/en/stable/utils/#werkzeug.security.generate_password_hash and https://itsdangerous.palletsprojects.com/en/stable/timed/ (checked 2026-12-24).
 
+## Monthly lesson availability (2026-12-24)
+
+In the 予約枠 tab, **1か月の受付日を登録** opens a month calendar for one teacher. Select individual dates or whole weekdays, apply a common start/end time, and optionally adjust the hours for each selected day. A separate review lists all selected dates, hours and the count of new/existing 30-minute slots before saving. This creates availability, not customer reservations.
+
+`POST /glanz/api/admin/lesson-days` accepts one month and up to 31 distinct days. The server validates dates, future times, half-hour boundaries and teacher access. All slots are added in one compare-and-swap transaction. Existing slots (including closed slots and notes) and bookings are preserved; repeats add no duplicates. One full month may contain more than the older 500-slot form limit. Newly created slot IDs are retained across the final pre-launch Pochico import, including any later staff stop settings. Staff can prepare availability while customer/desk booking writes remain disabled. The practice adapter implements the same calendar flow entirely in memory.
+
+Validation includes `python -m unittest test_glanz_lesson_days` and `node tests/glanz-lesson-days-ui.cjs` in addition to the existing suites.
+
 ## Customer flow
 
 `[予約を希望]` (existing rich menu), `予約`, `予約する` and `レッスン予約` open teacher/salon cards. Teacher selection directly opens the published dates, then time and confirmation. Display-name booking is for one person, with no phone entry. A signed confirmation is bound to the LINE user and selection. Repeated confirmation returns the existing result; an old cancelled confirmation cannot recreate a booking.
