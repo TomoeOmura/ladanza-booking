@@ -6,6 +6,8 @@ import hashlib
 import hmac
 import json
 import os
+import re
+import secrets
 import time
 from collections import OrderedDict
 from datetime import date
@@ -36,6 +38,35 @@ _cache_lock = Lock()
 
 class AvailabilityError(Exception):
     pass
+
+
+class ProfileError(Exception):
+    pass
+
+
+def signed_value(purpose, *values):
+    secret = os.getenv("LINE_CHANNEL_SECRET", "")
+    if not secret:
+        raise ValueError("LINE setup incomplete")
+    body = json.dumps([purpose, *values], ensure_ascii=False, separators=(",", ":")).encode()
+    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def line_booking_request_key(user_hash, menu, instructor, starts_at, nonce):
+    return "line-" + signed_value("line-book-v1", user_hash, menu, instructor, starts_at, nonce)
+
+
+def line_profile(user_id):
+    if not isinstance(user_id, str) or not re.fullmatch(r"U[0-9a-fA-F]{32}", user_id):
+        raise ValueError("invalid LINE user")
+    try:
+        profile = line_api("/profile/" + user_id, os.getenv("LINE_CHANNEL_ACCESS_TOKEN", ""))
+        name = " ".join(profile.get("displayName", "").split())
+        if profile.get("userId") != user_id or not name or len(name) > 80 or any(ord(c) < 32 for c in name):
+            raise ValueError("invalid LINE profile")
+    except Exception as exc:
+        raise ProfileError("LINE profile unavailable") from exc
+    return {"display_name": name, "user_hash": signed_value("line-user-v1", user_id)}
 
 
 def enabled():
@@ -113,7 +144,8 @@ def card(title, subtitle, buttons, *, columns=1, footer=None, note="この画面
     contents += [{"type": "separator", "margin": "md"}, *rows, text(note, size="xs", color="#777777")]
     result = {"type": "bubble", "size": "mega", "body": {"type": "box", "layout": "vertical", "spacing": "md", "contents": contents}}
     if footer:
-        result["footer"] = {"type": "box", "layout": "vertical", "contents": [button(footer, True)]}
+        links = footer if isinstance(footer, list) else [footer]
+        result["footer"] = {"type": "box", "layout": "vertical", "contents": [button(link, True) for link in links]}
     return result
 
 
@@ -131,22 +163,39 @@ def parse_action(value):
     if not isinstance(value, str) or not value.startswith(PREFIX) or len(value) > 300:
         raise ValueError("invalid selection")
     items = parse_qs(value[len(PREFIX):], strict_parsing=True, max_num_fields=6)
-    if any(len(v) != 1 for v in items.values()) or set(items) - {"a", "m", "i", "d", "s"}:
+    if any(len(v) != 1 for v in items.values()) or set(items) - {"a", "m", "i", "d", "s", "n", "k"}:
         raise ValueError("invalid selection")
     return {key: values[0] for key, values in items.items()}
 
 
 class BookingCards:
-    def __init__(self, settings_provider, slots_provider):
+    def __init__(self, settings_provider, slots_provider, booking_provider=None):
         self.settings_provider = settings_provider
         self.slots_provider = slots_provider
+        self.booking_provider = booking_provider
 
     def menus(self):
         menus = self.settings_provider()["menus"]
-        actions = [action(LABELS.get(key, name), "menu", m=key) for key, name in MENU_IDS.items() if name in menus]
+        actions = []
+        if any(name in menus for key, name in MENU_IDS.items() if key not in GROUP_IDS):
+            actions.extend(action(name + "先生", "teacher", i=key)
+                           for key, name in TEACHER_IDS.items() if key != "studio")
+        actions.extend(action(LABELS.get(key, name), "menu", m=key)
+                       for key, name in MENU_IDS.items() if key in GROUP_IDS and name in menus)
         if not actions:
             raise AvailabilityError("no configured menus")
-        return flex("レッスンを選ぶ", [card("ご予約メニュー", "ご希望のレッスン・サロンをお選びください。", actions)])
+        return flex("ご予約先を選ぶ", [card("ご予約先を選ぶ", "ご希望の先生、またはサロン・チャーターなどをお選びください。", actions)])
+
+    def teacher_menus(self, teacher):
+        if teacher not in TEACHER_IDS or teacher == "studio":
+            raise ValueError("invalid teacher")
+        menus = self.settings_provider()["menus"]
+        actions = [action(name, "menu", m=key, i=teacher)
+                   for key, name in MENU_IDS.items() if key not in GROUP_IDS and name in menus]
+        if not actions:
+            raise AvailabilityError("no configured private lessons")
+        return flex("レッスン内容を選ぶ", [card(TEACHER_IDS[teacher] + "先生", "レッスン内容をお選びください。", actions,
+                    footer=action("先生・メニューを選び直す", "start"))])
 
     def available(self, menu, teacher):
         if menu not in MENU_IDS or teacher not in TEACHER_IDS or ((menu in GROUP_IDS) != (teacher == "studio")):
@@ -162,15 +211,17 @@ class BookingCards:
     def dates(self, menu, teacher):
         days = sorted({slot["starts_at"][:10] for slot in self.available(menu, teacher)})
         label = LABELS.get(menu, MENU_IDS[menu]) + "\n" + TEACHER_IDS[teacher]
+        back = (action("先生・メニューを選び直す", "start") if menu in GROUP_IDS
+                else action("レッスン内容を選び直す", "teacher", i=teacher))
         if not days:
-            return flex("空き日程", [card("現在、空き日程がありません", label, [action("空き状況を再確認", "dates", m=menu, i=teacher)], footer=action("メニューを選び直す", "start"))])
+            return flex("空き日程", [card("現在、空き日程がありません", label, [action("空き状況を再確認", "dates", m=menu, i=teacher)], footer=back)])
         bubbles = []
         for offset in range(0, len(days), MAX_BUTTONS):
             page = days[offset:offset + MAX_BUTTONS]
             period = page[0][:4] + "年 " + label_day(page[0]) + "〜" + label_day(page[-1])
             bubbles.append(card("予約日程を選ぶ", label + "\n" + period,
                                 [action(label_day(day), "times", m=menu, i=teacher, d=day) for day in page],
-                                columns=2, footer=action("メニューを選び直す", "start")))
+                                columns=2, footer=back))
         return flex("予約日程を選ぶ", bubbles)
 
     def times(self, menu, teacher, day):
@@ -191,7 +242,7 @@ class BookingCards:
             bubbles.append(card("予約時間を選ぶ", label, actions, columns=2, footer=back))
         return flex("予約時間を選ぶ", bubbles)
 
-    def confirm(self, menu, teacher, starts_at):
+    def confirm(self, menu, teacher, starts_at, user_id=None):
         slot = next((s for s in self.available(menu, teacher) if s["starts_at"] == starts_at), None)
         back = action("日付を選び直す", "dates", m=menu, i=teacher)
         if slot is None:
@@ -202,21 +253,65 @@ class BookingCards:
             value = details.get(key)
             if value:
                 label += "\n" + ("・".join(map(str, value)) if isinstance(value, list) else str(value))
-        uri = public_url() + "/?" + urlencode({"source": "line", "line_booking": "1", "menu": MENU_IDS[menu], "instructor": TEACHER_IDS[teacher], "starts_at": starts_at})
+        identity = line_profile(user_id)
+        label += "\n予約のお名前：" + identity["display_name"] + "（LINE表示名）\n1名様"
+        nonce = secrets.token_hex(16)
+        code = signed_value("line-confirm-v1", user_id, menu, teacher, starts_at, nonce)
         return flex("ご予約内容を確認", [card("ご予約内容", label,
-                    [{"type": "uri", "label": "お名前・電話番号の入力へ", "uri": uri}], footer=back,
-                    note="続く画面でお客様情報を入力し、内容を確認して「予約を確定する」を押してください。")])
+                    [action("確定", "book", m=menu, i=teacher, s=starts_at, n=nonce, k=code)],
+                    footer=[{"type": "uri", "label": "個人情報の取り扱い", "uri": public_url() + "/privacy"}, back],
+                    note="「確定」を押すと、個人情報の取り扱いに同意し、LINEの表示名で予約します。電話番号の入力は不要です。")])
 
-    def respond(self, selection):
+    def book(self, selection, user_id):
+        menu, teacher, starts_at = selection.get("m"), selection.get("i"), selection.get("s", "")
+        nonce, code = selection.get("n", ""), selection.get("k", "")
+        if (menu not in MENU_IDS or teacher not in TEACHER_IDS
+                or ((menu in GROUP_IDS) != (teacher == "studio"))
+                or not isinstance(user_id, str) or not re.fullmatch(r"U[0-9a-fA-F]{32}", user_id)
+                or not re.fullmatch(r"[0-9a-f]{32}", nonce) or not re.fullmatch(r"[0-9a-f]{64}", code)
+                or not hmac.compare_digest(code, signed_value("line-confirm-v1", user_id, menu, teacher, starts_at, nonce))):
+            raise ValueError("invalid confirmation")
+        identity = line_profile(user_id)
+        identity["nonce"] = nonce
+        back = action("日付を選び直す", "dates", m=menu, i=teacher)
+        retry = action("確定を再確認", "book", m=menu, i=teacher, s=starts_at, n=nonce, k=code)
+        try:
+            response = self.booking_provider({"menu": MENU_IDS[menu], "instructor": TEACHER_IDS[teacher],
+                                              "starts_at": starts_at}, identity)
+            result = response.get_json()
+        except Exception:
+            response, result = None, {}
+        if response is None or not isinstance(result, dict) or response.status_code >= 500:
+            return flex("予約結果を確認できません", [card("予約結果を確認できません", "時間をおいて、下のボタンを押してください。", [retry],
+                        note="同じボタンを押し直しても、予約は重複しません。")])
+        if response.status_code not in {200, 201}:
+            return flex("予約を受け付けできませんでした", [card("この枠は現在予約できません", result.get("detail", "別の日程をお選びください。"), [back])])
+        if result.get("status") == "cancelled":
+            return flex("この予約はキャンセル済みです", [card("キャンセル済みの予約です", "再予約する場合は日付を選び直してください。", [back], note="この操作で予約は追加されていません。")])
+        uri = result.get("reservation_url", "")
+        if result.get("status") != "confirmed" or not result.get("reservation_number") or not uri.startswith(public_url() + "/reservation.html?token="):
+            raise AvailabilityError("booking confirmation unavailable")
+        label = (LABELS.get(menu, MENU_IDS[menu]) + "\n" + TEACHER_IDS[teacher] + "\n" + label_day(starts_at[:10]) + " " + starts_at[11:16] + "〜"
+                 + "\n予約番号：" + result["reservation_number"])
+        return flex("予約が確定しました", [card("予約が確定しました", label,
+                    [{"type": "uri", "label": "予約確認・キャンセル", "uri": uri}],
+                    note="このメッセージを保管してください。電話番号を入力せず、上のボタンから予約を確認・キャンセルできます。")])
+
+    def respond(self, selection, user_id=None):
         step = selection.get("a")
         if step == "start":
             return self.menus()
+        if step == "teacher":
+            return self.teacher_menus(selection.get("i"))
         menu = selection.get("m")
         if menu not in MENU_IDS:
             raise ValueError("invalid menu")
         if step == "menu":
             if menu in GROUP_IDS:
                 return self.dates(menu, "studio")
+            if "i" in selection:
+                return self.dates(menu, selection["i"])
+            # Earlier messages remain usable after switching to teacher-first selection.
             return flex("講師を選ぶ", [card("講師を選ぶ", MENU_IDS[menu],
                         [action(name, "dates", m=menu, i=key) for key, name in TEACHER_IDS.items() if key != "studio"],
                         footer=action("メニューを選び直す", "start"))])
@@ -226,7 +321,9 @@ class BookingCards:
         if step == "times":
             return self.times(menu, teacher, selection.get("d", ""))
         if step == "confirm":
-            return self.confirm(menu, teacher, selection.get("s", ""))
+            return self.confirm(menu, teacher, selection.get("s", ""), user_id)
+        if step == "book":
+            return self.book(selection, user_id)
         raise ValueError("invalid step")
 
 
@@ -244,8 +341,8 @@ def event_selection(event):
     return None
 
 
-def register_line_booking(app, *, settings_provider, slots_provider, admin_required):
-    cards = BookingCards(settings_provider, slots_provider)
+def register_line_booking(app, *, settings_provider, slots_provider, admin_required, booking_provider=None):
+    cards = BookingCards(settings_provider, slots_provider, booking_provider)
 
     @app.get("/api/admin/line-booking/status")
     def line_booking_status():
@@ -306,7 +403,9 @@ def register_line_booking(app, *, settings_provider, slots_provider, admin_requi
                 if payload.get("destination") != info["userId"]:
                     return jsonify({"detail": "Unexpected LINE account"}), 403
                 try:
-                    message = cards.respond(selection)
+                    message = cards.respond(selection, user_id=event.get("source", {}).get("userId"))
+                except ProfileError:
+                    message = {"type": "text", "text": "LINEの表示名を確認できないため、この操作を進められません。時間をおいて、もう一度同じボタンを押してください。"}
                 except ValueError:
                     message = {"type": "text", "text": "選択内容を確認できません。「レッスン予約」を押して選び直してください。"}
                 except Exception as exc:
