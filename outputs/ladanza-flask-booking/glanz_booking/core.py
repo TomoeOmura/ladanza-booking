@@ -148,12 +148,14 @@ def authenticate(state, token, secret):
     return booking if booking and hmac.compare_digest(token_for(booking, secret), token) else None
 
 
-def cancel_booking(store, bid, at=None, *, admin=False):
+def cancel_booking(store, bid, at=None, *, admin=False, user_hash=None):
     at = at or now()
     def update(state):
         booking = state["bookings"].get(bid)
         if not booking:
             raise BookingError("予約が見つかりません", 404)
+        if user_hash is not None and booking.get("user_hash") != user_hash:
+            raise BookingError("このLINEアカウントの予約ではありません", 403)
         if booking["status"] == "cancelled":
             return booking
         slot = state["slots"][booking["slot_id"]]
@@ -161,6 +163,40 @@ def cancel_booking(store, bid, at=None, *, admin=False):
             raise BookingError("キャンセル受付期限を過ぎています。グランツ公式LINEのチャットへご連絡ください", 409)
         booking.update(status="cancelled", cancelled_at=at.isoformat())
         return booking
+    return transact(store, update)
+
+
+def claim_booking(store, token, secret, user_hash):
+    if not re.fullmatch(r"[0-9a-f]{64}", user_hash):
+        raise BookingError("LINEから引き継いでください", 403)
+    def update(state):
+        booking = authenticate(state, token, secret)
+        if not booking or booking.get("source") != "pochico":
+            raise BookingError("引き継ぐ予約を確認できません", 404)
+        if booking.get("user_hash") and booking["user_hash"] != user_hash:
+            raise BookingError("この予約は別のLINEアカウントに登録済みです", 409)
+        if not booking.get("user_hash"):
+            booking.update(user_hash=user_hash, linked_at=now().isoformat(), link_method="private-reservation-link")
+        return booking
+    return transact(store, update)
+
+
+def link_verified_legacy(store, verified):
+    """Only called after the exact imported ID was resolved by this LINE bot."""
+    if any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in verified.values()):
+        raise BookingError("LINEの本人照合結果を確認できません", 403)
+    def update(state):
+        count = 0
+        for booking in state["bookings"].values():
+            owner = verified.get(booking.get("legacy_user_id"))
+            if booking.get("source") != "pochico" or not owner:
+                continue
+            if booking.get("user_hash") and booking["user_hash"] != owner:
+                continue
+            if not booking.get("user_hash"):
+                booking.update(user_hash=owner, linked_at=now().isoformat(), link_method="verified-line-profile")
+            count += 1
+        return count
     return transact(store, update)
 
 

@@ -158,7 +158,7 @@ def parse_action(value):
     if not isinstance(value, str) or not value.startswith(PREFIX) or len(value) > 300:
         raise ValueError("invalid selection")
     items = parse_qs(value[len(PREFIX):], strict_parsing=True, max_num_fields=6)
-    if any(len(v) != 1 for v in items.values()) or set(items) - {"a", "m", "i", "d", "s", "n", "k"}:
+    if any(len(v) != 1 for v in items.values()) or set(items) - {"a", "m", "i", "d", "s", "n", "k", "b", "p", "t"}:
         raise ValueError("invalid selection")
     return {key: values[0] for key, values in items.items()}
 
@@ -289,8 +289,8 @@ class BookingCards:
 
     def respond(self, selection, user_id=None):
         step = selection.get("a")
-        if step == "mine" and self.lookup_provider:
-            return self.lookup_provider(user_id)
+        if step in {"mine", "cancel", "cancel_confirm", "claim", "claim_confirm"} and self.lookup_provider:
+            return self.lookup_provider(user_id, selection)
         if step == "start":
             return self.menus()
         if step == "teacher":
@@ -324,6 +324,10 @@ def event_selection(event):
         return None
     if event.get("type") == "message":
         message = event.get("message", {})
+        if message.get("type") == "text":
+            claim = re.fullmatch(r"\[予約の引き継ぎ\]\s+([0-9a-f]{32}\.[0-9a-f]{64})", message.get("text", "").strip())
+            if claim:
+                return {"a": "claim", "t": claim[1]}
         if message.get("type") == "text" and message.get("text", "").strip() in {"予約確認", "[予約を確認]", "［予約を確認］"}:
             return {"a": "mine"}
         if message.get("type") == "text" and message.get("text", "").strip() in {"レッスン予約", "予約", "予約する", "[予約を希望]", "［予約を希望］"}:
