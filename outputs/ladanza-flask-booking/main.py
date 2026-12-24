@@ -1097,6 +1097,9 @@ register_line_booking(
     admin_required=lambda: admin_required(),
 )
 
+from glanz_booking import create_blueprint as create_glanz_blueprint
+app.register_blueprint(create_glanz_blueprint(), url_prefix="/glanz")
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8000")), debug=os.getenv("FLASK_DEBUG") == "1")
