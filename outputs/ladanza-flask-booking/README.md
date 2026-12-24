@@ -144,3 +144,39 @@ python main.py
 - LINEアカウントとの本人連携・お客様へのLINE自動送信はこの段階では追加していません。現在の公式LINEの予約確認URLはそのまま利用できます。
 
 検証：`python -m unittest -q`、`node tests/admin-ui.cjs`、`node tests/reservation-ui.cjs`（後者2つは開発用jsdomが必要）。実際の予約データを書き換えず、電話番号の誤入力、保存不可、再読込、通信失敗、訂正・再発行・競合を検証します。
+
+
+## LINEトーク内の予約日程選択（2026-12-24）
+
+公式LINEの「レッスン予約」から、メニュー → 講師（個人レッスンのみ）→ 日付 → 時間をFlex Messageで選べます。日付と時間は2列のボタンで表示し、14件を超える場合は横に送れるカードに分けます。サロンなどは残席も表示します。
+
+選択後はLINE内で既存の予約フォームを開き、お名前・電話番号・プライバシーへの同意を入力して確認画面から確定します。トークで日付や時間を押すだけでは予約は作成しません。フォームでも最新の空き状況を取り直し、満席・休業・講師の予定変更を反映します。予約枠の判定は `/api/slots` と共通です。
+
+### 接続設定
+
+1. Renderの既存サービスで、ラダンツァ公式LINEの `LINE_CHANNEL_SECRET` と `LINE_CHANNEL_ACCESS_TOKEN` を環境変数に設定します。シークレットやトークンをGitHub・チャット・HTMLに記載しないでください。
+2. `PUBLIC_URL=https://ladanza-booking.onrender.com` を確認します。LINE予約リンクにはHTTPSを使用します。
+3. `LINE_BOOKING_ENABLED=false` のまま、管理者用 `GET /api/admin/line-booking/status?verify=1`（既存の `X-Admin-Token` 認証）で `account_verified: true` を確認します。接続先はラダンツァ `@232hclqj` に限定しています。値そのものは返しません。
+4. LINE DevelopersのMessaging API設定でWebhook URLを `https://ladanza-booking.onrender.com/line/webhook` に設定して検証します。既存Webhookがある場合は用途を確認してから切り替えます。別の予約サービスを使用中の場合は、無確認で上書きしないでください。
+5. `LINE_BOOKING_ENABLED=true` に変更し、Webhookを有効にします。LINE Official Account Managerで「レッスン予約」に一致する既存の自動応答があれば、このキーワードだけ二重返信にならないよう設定します。
+6. リッチメニューの「レッスン予約」のアクションをテキスト `レッスン予約` に変更します。スタッフのLINEで日程・時間・入力フォームへの引継ぎを確認してください。
+
+Webhookは署名を検証してから処理し、通常の会話・グループ・別機能のpostbackには応答しません。利用者の名前や電話番号はWebhookで収集しません。空き状況を取得できない場合は再操作を案内します。受信済みイベントの短期キャッシュはプロセス単位であり、再起動や複数ワーカー間の重複排除はLINEの一度だけ使えるreply tokenに依存します。Webhookから予約を作成しないため、再送による予約重複は発生しません。
+
+停止する場合は `LINE_BOOKING_ENABLED=false` に戻し、リッチメニューを既存の `https://ladanza-booking.onrender.com/?source=line` へのリンクに戻してください。
+
+### 検証
+
+```sh
+python -m unittest -q
+node tests/line-booking-ui.cjs
+node tests/reservation-ui.cjs
+node tests/admin-ui.cjs
+```
+
+JavaScriptテストには `jsdom` が必要です。自動テストではLINE・カレンダーへの書込みを行いません。本番のLINE表示・Webhook接続設定は別途確認が必要です。
+
+参考（2026-12-24確認）:
+- https://developers.line.biz/ja/docs/messaging-api/using-flex-messages/
+- https://developers.line.biz/ja/docs/messaging-api/verify-webhook-signature/
+- https://developers.line.biz/ja/reference/messaging-api/
