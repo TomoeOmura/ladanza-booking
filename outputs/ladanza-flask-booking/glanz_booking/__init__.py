@@ -5,6 +5,7 @@ import csv
 import hmac
 import io
 import os
+import re
 from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
@@ -13,8 +14,8 @@ from urllib.parse import quote
 from flask import Blueprint, Response, current_app, jsonify, request, send_from_directory
 
 from . import core
-from .line_booking import (MENU_IDS, BookingCards, action, card, flex, label_day, line_profile,
-                           public_url, register_line_booking)
+from .line_booking import MENU_IDS, bot_identity, line_profile, public_url, register_line_booking
+from .reservation_cards import ReservationCards
 from .storage import CalendarStore, transact
 from .migration import validate_import
 
@@ -39,12 +40,16 @@ def create_blueprint(store=None):
 
     def details(state, booking):
         slot = state["slots"][booking["slot_id"]]
+        token = core.token_for(booking, secret())
         return {"id": booking["id"], "reservation_number": "GZ-" + booking["id"][:10].upper(),
                 "name": booking["name"], "menu": slot["menu"], "instructor": slot["instructor"],
                 "starts_at": slot["starts_at"], "status": booking["status"], "session": slot["session"],
                 "source": booking["source"], "party_size": booking.get("party_size", 1), "can_cancel": core.cancellable(slot, core.now()),
                 "cancel_deadline": "前日22:00まで" if slot["menu"] == core.SALON else "開始時刻まで",
-                "reservation_url": public_url() + "/reservation.html?token=" + core.token_for(booking, secret())}
+                "reservation_url": public_url() + "/reservation.html?token=" + token,
+                "line_linked": bool(booking.get("user_hash")),
+                "legacy_claim_url": ("https://line.me/R/oaMessage/@145eaybu/?" + quote("[予約の引き継ぎ] " + token)
+                                     if booking["source"] == "pochico" else None)}
 
     def project(state, booking):
         if not hasattr(store, "project"):
@@ -111,25 +116,9 @@ def create_blueprint(store=None):
             current_app.logger.warning("Glanz reservation failed (%s)", type(exc).__name__)
             return current_app.make_response((jsonify({"detail": "予約結果を確認できません。同じ確定ボタンを押してください"}), 503))
 
-    def my_bookings(user_id):
-        identity = line_profile(user_id)
-        state, _ = store.read()
-        bookings = [b for b in state["bookings"].values() if b.get("user_hash") == identity["user_hash"]
-                    and b["status"] == "confirmed" and core.moment(state["slots"][b["slot_id"]]["starts_at"]) > core.now()]
-        bookings.sort(key=lambda b: state["slots"][b["slot_id"]]["starts_at"])
-        bubbles = []
-        for booking in bookings[:10]:
-            value = details(state, booking)
-            label = value["menu"] + "\n" + value["instructor"] + "\n" + label_day(value["starts_at"][:10]) + " " + value["starts_at"][11:16]
-            bubbles.append(card("ご予約内容", label, [{"type": "uri", "label": "予約確認・キャンセル", "uri": value["reservation_url"]}], note="予約は確定しています。"))
-        if not bubbles:
-            bubbles.append(card("ご予約の確認", "新システムでの今後の予約はありません。", [action("予約する", "start")],
-                                note="移行前のご予約は、別途お届けする専用の確認・キャンセルリンクから操作できます。"))
-        return flex("ご予約の確認", bubbles)
-
     register_line_booking(bp, settings_provider=lambda: {"menus": {v: {} for v in MENU_IDS.values()}},
                           slots_provider=slot_response, booking_provider=book, admin_required=admin,
-                          lookup_provider=my_bookings)
+                          lookup_provider=ReservationCards(store, details, project, secret))
 
     @bp.get("/api/reservations/<token>")
     def get_reservation(token):
@@ -197,6 +186,37 @@ def create_blueprint(store=None):
         successes = sum(project(state, b) for b in future)
         return {"succeeded": successes, "pending": len(future) - successes}
 
+    @bp.post("/api/admin/link-legacy")
+    def link_legacy():
+        require_admin()
+        args = request.get_json(silent=True) or {}
+        offset = args.get("offset", 0)
+        if type(offset) is not int or not 0 <= offset <= 5000:
+            raise core.BookingError("照合の開始位置を確認してください")
+        state, _ = store.read()
+        identifiers = sorted({b.get("legacy_user_id", "") for b in state["bookings"].values() if b.get("source") == "pochico"})
+        try:
+            bot = bot_identity(os.getenv("GLANZ_LINE_CHANNEL_ACCESS_TOKEN", ""))
+        except Exception:
+            raise core.BookingError("グランツのLINE接続を確認できません", 503)
+        verified = {}
+        for identifier in identifiers[offset:offset + 4]:
+            match = re.fullmatch(r"L(U[0-9a-f]{32})-(U[0-9a-f]{32})", identifier)
+            if not match or match[1] != bot["userId"]:
+                continue
+            try:
+                verified[identifier] = line_profile(match[2])["user_hash"]
+            except Exception:
+                # Different-provider IDs, blocked users and unavailable profiles are not guessed.
+                continue
+        core.link_verified_legacy(store, verified)
+        state, _ = store.read()
+        legacy = [b for b in state["bookings"].values() if b.get("source") == "pochico"]
+        linked = sum(bool(b.get("user_hash")) for b in legacy)
+        return {"customers_checked": min(offset + 4, len(identifiers)), "total_customers": len(identifiers),
+                "bookings_linked": linked, "bookings_unlinked": len(legacy) - linked,
+                "next_offset": offset + 4 if offset + 4 < len(identifiers) else None}
+
     @bp.post("/api/admin/import")
     def admin_import():
         require_admin()
@@ -210,6 +230,11 @@ def create_blueprint(store=None):
             for bid, booking in imported["bookings"].items():
                 if bid in state["bookings"]:
                     booking["access_nonce"] = state["bookings"][bid]["access_nonce"]
+                    old = state["bookings"][bid]
+                    if old.get("legacy_user_id") == booking.get("legacy_user_id"):
+                        for key in ("user_hash", "linked_at", "link_method"):
+                            if key in old:
+                                booking[key] = old[key]
             state.clear()
             state.update(deepcopy(imported))
             return {"slots": len(state["slots"]), "bookings": len(state["bookings"])}

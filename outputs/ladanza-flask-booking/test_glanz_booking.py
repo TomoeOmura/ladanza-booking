@@ -227,7 +227,7 @@ class GlanzTests(unittest.TestCase):
             self.assertEqual(webhook({'type':'postback','postback':{'data':confirm}}).status_code,200)
             self.assertEqual(len(self.store.state['bookings']),1)
             self.assertEqual(webhook({'type':'message','message':{'type':'text','text':'[予約を確認]'}}).status_code,200)
-            self.assertIn('予約確認・キャンセル',json.dumps(replies[-1],ensure_ascii=False))
+            self.assertIn('キャンセルする',json.dumps(replies[-1],ensure_ascii=False))
 
     def test_invalid_webhook_does_not_mutate(self):
         r=self.client.post('/glanz/line/webhook',json={'events':[]},headers={'X-Line-Signature':'invalid'})
