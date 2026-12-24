@@ -192,6 +192,7 @@ class GlanzTests(unittest.TestCase):
             operation = MagicMock()
             mock.return_value.events.return_value.patch.return_value = operation
             operation.headers = {}
+            operation.execute.return_value = {"description": encode(self.store.state)}
             CalendarStore().write(self.store.state, 'revision-1')
             self.assertEqual(operation.headers['If-Match'], 'revision-1')
             self.assertEqual(mock.return_value.events.return_value.patch.call_args.kwargs['calendarId'], 'glanz-calendar')
