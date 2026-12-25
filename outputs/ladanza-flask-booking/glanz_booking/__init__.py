@@ -15,6 +15,7 @@ from flask import Blueprint, Response, current_app, jsonify, request, send_from_
 
 from . import core, staff
 from .lesson_days import save_lesson_days
+from .bulk_lessons import bulk_history, preview_bulk_lessons, save_bulk_lessons
 from .line_booking import MENU_IDS, bot_identity, line_profile, public_url, register_line_booking
 from .reservation_cards import ReservationCards
 from .storage import CalendarStore, StateError, transact
@@ -251,6 +252,18 @@ def create_blueprint(store=None):
     def admin_lesson_days():
         return save_lesson_days(store, actor(), request.get_json(silent=True))
 
+    @bp.get("/api/admin/bulk-lessons/history")
+    def admin_bulk_history():
+        return bulk_history(store, actor())
+
+    @bp.post("/api/admin/bulk-lessons/preview")
+    def admin_bulk_preview():
+        return preview_bulk_lessons(store, actor(), request.get_json(silent=True))
+
+    @bp.post("/api/admin/bulk-lessons")
+    def admin_bulk_lessons():
+        return save_bulk_lessons(store, actor(), request.get_json(silent=True))
+
     @bp.post("/api/admin/bookings/<bid>/cancel")
     def admin_cancel(bid):
         args = request.get_json(silent=True) or {}
@@ -323,12 +336,15 @@ def create_blueprint(store=None):
                                 booking[key] = old[key]
             accounts = deepcopy(state.get("staff_accounts", {}))
             lesson_slots = {sid: deepcopy(state["slots"][sid]) for sid in state.get("staff_lesson_slots", []) if sid in state["slots"]}
+            lesson_history = deepcopy(state.get("lesson_bulk_history", []))
             state.clear()
             state.update(deepcopy(imported))
             if accounts:
                 state["staff_accounts"] = accounts
             state["slots"].update(lesson_slots)
             state["staff_lesson_slots"] = list(lesson_slots)
+            if lesson_history:
+                state["lesson_bulk_history"] = lesson_history
             return {"slots": len(state["slots"]), "bookings": len(state["bookings"])}
         try:
             return transact(store, update)
@@ -354,3 +370,4 @@ def create_blueprint(store=None):
                         headers={"Content-Disposition": "attachment; filename=glanz-reservations.csv"})
 
     return bp
+
