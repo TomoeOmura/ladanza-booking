@@ -55,7 +55,7 @@ def run(calendar_store, request_id):
     try:
         calendar_store.project(booking, slot)
         event = events.get(calendarId=calendar_id, eventId=event_id).execute()
-        if event.get("extendedProperties", {}).get("private", {}).get("glanz_status") != "confirmed" or event.get("transparency") != "opaque":
+        if event.get("extendedProperties", {}).get("private", {}).get("glanz_status") != "confirmed" or event.get("transparency", "opaque") != "opaque":
             raise RuntimeError("Calendar booking readback failed")
         checks["calendar_booking"] = True
     finally:
