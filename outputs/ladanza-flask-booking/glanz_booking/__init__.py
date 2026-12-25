@@ -89,6 +89,16 @@ def create_blueprint(store=None):
     def admin_page():
         return send_from_directory(BASE, "admin.html")
 
+    @bp.get("/admin.webmanifest")
+    def admin_manifest():
+        return send_from_directory(BASE, "admin.webmanifest", mimetype="application/manifest+json")
+
+    @bp.get("/admin-icons/<filename>")
+    def admin_icon(filename):
+        if filename not in {"glanz-v1-180.png", "glanz-v1-192.png", "glanz-v1-512.png"}:
+            return jsonify({"detail": "Not found"}), 404
+        return send_from_directory(BASE.parent / "icons", filename)
+
     @bp.get("/admin.js")
     def admin_script():
         return send_from_directory(BASE, "admin.js")

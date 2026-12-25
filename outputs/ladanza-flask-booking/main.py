@@ -475,7 +475,10 @@ def admin_page():
 
 @app.get("/admin-icons/<filename>")
 def admin_icon(filename):
-    if filename not in {"booking-v1-180.png", "booking-v1-192.png", "booking-v1-512.png"}:
+    if filename not in {
+        "booking-v1-180.png", "booking-v1-192.png", "booking-v1-512.png",
+        "ladanza-v2-180.png", "ladanza-v2-192.png", "ladanza-v2-512.png",
+    }:
         return jsonify({"detail": "Not found"}), 404
     return send_from_directory(BASE / "icons", filename)
 

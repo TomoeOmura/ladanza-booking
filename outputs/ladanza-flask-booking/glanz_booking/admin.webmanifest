@@ -1,0 +1,25 @@
+{
+  "id": "/glanz/admin",
+  "name": "グランツ予約管理",
+  "short_name": "グランツ予約",
+  "lang": "ja",
+  "start_url": "/glanz/admin",
+  "scope": "/glanz/admin",
+  "display": "browser",
+  "theme_color": "#205b49",
+  "background_color": "#205b49",
+  "icons": [
+    {
+      "src": "/glanz/admin-icons/glanz-v1-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/glanz/admin-icons/glanz-v1-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
