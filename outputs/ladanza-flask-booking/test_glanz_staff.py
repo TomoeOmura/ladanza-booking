@@ -51,6 +51,56 @@ class StaffTests(unittest.TestCase):
     def create(self, **changes):
         return staff.create_booking(self.store, self.owner, self.payload(**changes))
 
+    def test_invitation_activation_grants_all_booking_access_and_is_single_use(self):
+        response = self.client.post('/glanz/api/admin/staff/invite', json={'name': '受付担当', 'username': 'desk-invite'}, headers=self.owner_headers)
+        self.assertEqual(response.status_code, 200)
+        account = response.json
+        self.assertTrue(account['pending'])
+        self.assertFalse(account['enabled'])
+        self.assertNotIn('password_hash', account)
+        token = account['invitation']['url'].split('#')[1]
+        self.assertEqual(self.client.post('/glanz/api/admin/login', json={'username': 'desk-invite', 'password': 'any-password'}).status_code, 401)
+        inspected = self.client.post('/glanz/api/admin/invitations/inspect', json={'token': token})
+        self.assertEqual(inspected.json['username'], 'desk-invite')
+        activated = self.client.post('/glanz/api/admin/invitations/activate', json={'token': token, 'password': 'test-invitation-password'})
+        self.assertEqual(activated.status_code, 200)
+        self.assertFalse(activated.json['pending'])
+        self.assertEqual(activated.json['role'], 'reception')
+        self.assertTrue(activated.json['enabled'])
+        self.assertNotIn('invite_nonce', self.store.state['staff_accounts'][account['id']])
+        login = self.client.post('/glanz/api/admin/login', json={'username': 'desk-invite', 'password': 'test-invitation-password'})
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(self.client.post('/glanz/api/admin/invitations/activate', json={'token': token, 'password': 'changed-password'}).status_code, 400)
+        self.assertTrue(staff.allowed(login.json['actor'], self.other_teacher, write=True))
+        self.assertTrue(staff.allowed(login.json['actor'], self.slot, write=True))
+        self.assertIsNone(staff.invitation(self.store.state['staff_accounts'][account['id']]))
+
+    def test_invitation_reissue_expiry_and_privileged_routes(self):
+        from datetime import timedelta
+        payload = {'name': '受付担当', 'username': 'desk-invite'}
+        _, staff_headers = self.account()
+        for path in ['/staff/invite', '/staff/any/invite', '/preflight']:
+            self.assertEqual(self.client.post('/glanz/api/admin' + path, json=payload).status_code, 401)
+            self.assertEqual(self.client.post('/glanz/api/admin' + path, json=payload, headers=staff_headers).status_code, 401)
+        account = staff.invite_account(self.store, payload)
+        old_token = account['invitation']['url'].split('#')[1]
+        account = staff.invite_account(self.store, {**payload, 'expected_version': account['version']}, account['id'])
+        new_token = account['invitation']['url'].split('#')[1]
+        self.assertNotEqual(old_token, new_token)
+        with self.assertRaises(core.BookingError):
+            staff.inspect_invitation(self.store, old_token)
+        self.assertEqual(staff.inspect_invitation(self.store, new_token)['username'], 'desk-invite')
+        with patch('glanz_booking.core.now', return_value=AT+timedelta(days=7)):
+            with self.assertRaises(core.BookingError):
+                staff.activate_invitation(self.store, new_token, 'test-new-password')
+        with patch.object(self.store, 'read', side_effect=AssertionError('Invalid tokens must not read state')):
+            self.assertEqual(self.client.post('/glanz/api/admin/invitations/inspect', json={'token': 'invalid'}).status_code, 400)
+        self.assertEqual(self.client.post('/glanz/api/admin/invitations/activate', json={'token': new_token, 'password': 'test-new-password'}, headers={'Origin': 'https://other.test'}).status_code, 403)
+        for path in ['/staff/start', '/staff-start.js']:
+            response = self.client.get('/glanz'+path)
+            self.assertEqual(response.status_code, 200)
+            response.close()
+
     def test_authentication_required_and_password_never_returned(self):
         actor, headers = self.account()
         self.assertEqual(self.client.get('/glanz/api/admin/state').status_code, 401)

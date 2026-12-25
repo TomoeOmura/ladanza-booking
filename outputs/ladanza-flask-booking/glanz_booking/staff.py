@@ -11,7 +11,7 @@ import time
 from collections import OrderedDict
 from datetime import timedelta
 
-from itsdangerous import BadSignature, URLSafeTimedSerializer
+from itsdangerous import BadSignature, URLSafeSerializer, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import core
@@ -39,7 +39,8 @@ def serializer():
 
 
 def public_account(account):
-    return {k: account.get(k) for k in ("id", "username", "name", "role", "instructor", "enabled", "version")}
+    return {**{k: account.get(k) for k in ("id", "username", "name", "role", "instructor", "enabled", "version")},
+            "pending": bool(account.get("invite_nonce"))}
 
 
 def resolve(state, actor):
@@ -170,6 +171,89 @@ def change_password(store, actor, payload):
     return transact(store, update)
 
 
+def invite_serializer():
+    if not owner_secret():
+        raise core.BookingError("管理者の接続設定を確認してください", 503)
+    return URLSafeSerializer(owner_secret(), salt="glanz-staff-invitation-v1")
+
+
+def invitation(account):
+    if not account.get("invite_nonce"):
+        return None
+    from .line_booking import public_url
+    token = invite_serializer().dumps({"id": account["id"], "nonce": account["invite_nonce"]})
+    return {"url": public_url() + "/staff/start#" + token, "expires_at": account["invite_expires_at"]}
+
+
+def invite_account(store, payload, account_id=None):
+    if not isinstance(payload, dict):
+        raise core.BookingError("お名前とログインIDを確認してください")
+    name = clean_text(payload.get("name"), "お名前", 80)
+    username = clean_text(payload.get("username"), "ログインID", 40).lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,39}", username):
+        raise core.BookingError("ログインIDは半角英数字など3〜40文字で入力してください")
+    new_id, nonce = account_id or secrets.token_hex(16), secrets.token_hex(24)
+    def update(state):
+        accounts = state.setdefault("staff_accounts", {})
+        old = accounts.get(new_id)
+        if account_id and (not old or not old.get("invite_nonce")):
+            raise core.BookingError("初回設定済みです。スタッフの設定から変更してください", 409)
+        if old and payload.get("expected_version") != old["version"]:
+            raise core.BookingError("スタッフ設定が更新されています。読み直してください", 409)
+        if not old and len(accounts) >= 50:
+            raise core.BookingError("スタッフは50名まで登録できます")
+        if any(a["username"] == username and a["id"] != new_id for a in accounts.values()):
+            raise core.BookingError("このログインIDは使われています", 409)
+        account = {"id": new_id, "username": username, "name": name, "role": "reception", "instructor": "",
+                   "enabled": False, "version": (old or {}).get("version", 0) + 1,
+                   "password_hash": "", "invite_nonce": nonce,
+                   "invite_expires_at": (core.now() + timedelta(days=7)).isoformat(), "updated_at": core.now().isoformat()}
+        accounts[new_id] = account
+        return {**public_account(account), "invitation": invitation(account)}
+    return transact(store, update)
+
+
+def invitation_payload(token):
+    if not isinstance(token, str) or len(token) > 1000:
+        raise core.BookingError("初回設定リンクを確認してください")
+    try:
+        item = invite_serializer().loads(token)
+        if not isinstance(item, dict) or set(item) != {"id", "nonce"} or not all(isinstance(v, str) for v in item.values()):
+            raise ValueError
+        return item
+    except (BadSignature, ValueError, TypeError) as exc:
+        raise core.BookingError("初回設定リンクが無効、使用済み、または期限切れです。管理者に再発行をご依頼ください") from exc
+
+
+def invited_account(state, token):
+    item = invitation_payload(token)
+    account = state.get("staff_accounts", {}).get(item["id"])
+    if (not account or not account.get("invite_nonce")
+            or not hmac.compare_digest(item["nonce"], account["invite_nonce"])
+            or core.moment(account["invite_expires_at"]) <= core.now()):
+        raise core.BookingError("初回設定リンクが無効、使用済み、または期限切れです。管理者に再発行をご依頼ください")
+    return account
+
+
+def inspect_invitation(store, token):
+    invitation_payload(token)
+    account = invited_account(store.read()[0], token)
+    return {"name": account["name"], "username": account["username"], "expires_at": account["invite_expires_at"]}
+
+
+def activate_invitation(store, token, password):
+    invitation_payload(token)
+    invited_account(store.read()[0], token)
+    hashed = validate_password(password)
+    def update(state):
+        account = invited_account(state, token)
+        account.update(password_hash=hashed, enabled=True, version=account["version"] + 1, updated_at=core.now().isoformat())
+        account.pop("invite_nonce")
+        account.pop("invite_expires_at")
+        return public_account(account)
+    return transact(store, update)
+
+
 def clean_text(value, label, maximum, *, required=True):
     if not isinstance(value, str):
         raise core.BookingError(label + "を確認してください")
@@ -295,3 +379,4 @@ def cancel_booking(store, actor, bid, expected_version):
         audit(booking, current, "予約をキャンセル", before)
         return booking
     return transact(store, update)
+
