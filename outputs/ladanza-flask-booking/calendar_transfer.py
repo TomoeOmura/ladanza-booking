@@ -216,15 +216,17 @@ def cleanup(api, source, destination):
     return {'source_removed': removed, 'source_retained': retained}
 
 
-def apply(api, source, destination, *, pause=time.sleep):
+def apply(api, source, destination, *, pause=time.sleep, report=lambda **_: None):
     existing_route = location(api, source)
     if existing_route and private(existing_route)['state'] == 'active':
         if private(existing_route)['destination'] != destination:
             raise TransferError('別のカレンダーが使用されています')
         return {'state': 'active', **cleanup(api, source, destination)}
+    report(stage='preflight')
     checked = plan(api, source, destination)
     if checked['conflicts']:
         raise TransferError('移動先に同じ番号で異なる内容の予定があります')
+    report(stage='gating')
     gate = set_route(api, source, destination, 'copying', checked['route'])
     activated = False
     created = []
@@ -236,7 +238,8 @@ def apply(api, source, destination, *, pause=time.sleep):
         if checked['conflicts']:
             raise TransferError('移動先の予定が変更されました')
         rows = checked['rows']
-        for row in rows:
+        report(stage='copying', count=len(rows))
+        for index, row in enumerate(rows):
             current = get(api, source, row['id'])
             if not current or current.get('etag') != row['etag']:
                 raise TransferError('移動元の予定が更新されました')
@@ -254,6 +257,9 @@ def apply(api, source, destination, *, pause=time.sleep):
                 copied = get(api, destination, row['id'])
             if not matched_copy(row, copied, source):
                 raise TransferError('予約・キャンセル情報の引き継ぎを確認できません')
+            if (index + 1) % 25 == 0:
+                report(stage='copied', count=index + 1)
+        report(stage='verifying')
         latest = [e for e in list_events(api, source) if owned(e)]
         if {e['id']: e['etag'] for e in latest} != {e['id']: e['etag'] for e in rows}:
             raise TransferError('移動中に予約が更新されたため切り替えを中止しました')
@@ -261,20 +267,24 @@ def apply(api, source, destination, *, pause=time.sleep):
             if not matched_copy(row, get(api, destination, row['id']), source):
                 raise TransferError('移動先が更新されたため切り替えを中止しました')
         # Fail closed if activation succeeded but the response was lost.
+        report(stage='activating')
         set_route(api, source, destination, 'active', gate, transferred=len(rows))
         activated = True
+        report(stage='cleanup')
         return {'state': 'active', 'transferred': len(rows), **cleanup(api, source, destination)}
     except Exception:
         current_route = location(api, source)
         if current_route and private(current_route)['state'] == 'active':
             raise
         if not activated:
+            report(stage='restoring_source')
             for row in created:
                 copied = get(api, destination, row['id'])
                 if matched_copy(row, copied, source):
                     remove_unchanged(api, destination, copied)
             if current_route and private(current_route)['state'] == 'copying':
                 set_route(api, source, destination, 'source', current_route)
+            report(stage='source_restored')
         raise
 
 
@@ -288,13 +298,22 @@ def main():
     load_dotenv(Path(__file__).with_name('.env'))
     from google_calendar import service
     api, source = service(), os.environ['GOOGLE_CALENDAR_ID']
+    def report(**status):
+        print('LADANZA_CALENDAR_TRANSFER_PROGRESS ' + json.dumps(status), flush=True)
     try:
-        result = apply(api, source, args.destination) if args.apply else plan(api, source, args.destination)
+        result = apply(api, source, args.destination, report=report) if args.apply else plan(api, source, args.destination)
         print('LADANZA_CALENDAR_TRANSFER ' + json.dumps(
             {k: v for k, v in result.items() if k not in {'rows', 'route'}}, ensure_ascii=False), flush=True)
     except Exception as exc:
         # Never print a raw Google error, event contents, phone number or token.
         detail = str(exc) if isinstance(exc, TransferError) else type(exc).__name__
+        if isinstance(exc, HttpError):
+            detail += ' http_status=' + str(exc.resp.status)
+            try:
+                reasons = [e.get('reason', '') for e in json.loads(exc.content).get('error', {}).get('errors', [])]
+                detail += ' reasons=' + ','.join(r for r in reasons if re.fullmatch(r'[A-Za-z]{1,60}', r))
+            except (ValueError, TypeError, AttributeError):
+                pass
         print('LADANZA_CALENDAR_TRANSFER_FAILED ' + detail, flush=True)
         raise SystemExit(1)
 
