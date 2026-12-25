@@ -32,6 +32,7 @@ from google_calendar import (
     create_event,
     find_booking_by_number,
     find_bookings_by_phone_hash,
+    find_bookings_by_line_user_hash,
     get_event,
     list_calendar_events,
     load_calendar_settings,
@@ -1146,11 +1147,82 @@ def cancel(token):
     return {"ok": True, "status": "cancelled"}
 
 
+def line_reservation_row(event):
+    private = event_private(event)
+    start, end = event_window(event)
+    instructor = private.get("instructor", "")
+    menu = private.get("menu", "")
+    resource = schedule_resource(menu, instructor)
+    title = session_details(resource, start.date(), start.strftime("%H:%M")).get("title")
+    return {"event_id": event["id"], "menu": public_menu_name(menu), "instructor": instructor,
+            "title": title or public_menu_name(menu), "starts_at": start.isoformat(), "ends_at": end.isoformat(),
+            "party_size": booking_people(event), "status": private.get("status", "confirmed"),
+            "revision": token_digest(event["etag"]) if event.get("etag") else ""}
+
+
+def owned_line_reservation(event, user_hash):
+    private = event_private(event) if event else {}
+    stored = private.get("line_user_hash", "")
+    return bool(stored and private.get("source") == "ladanza-booking"
+                and hmac.compare_digest(stored, user_hash))
+
+
+def line_reservations(user_hash, event_id=None):
+    if not re.fullmatch(r"[0-9a-f]{64}", str(user_hash)):
+        return jsonify({"detail": "LINEの予約情報を確認できません"}), 400
+    try:
+        if event_id is not None:
+            if not re.fullmatch(r"[0-9a-v]{5,128}", str(event_id)):
+                return jsonify({"detail": "このLINEの予約が見つかりません"}), 404
+            event = get_event(calendar_for(GROUP_INSTRUCTOR), event_id)
+            if not owned_line_reservation(event, user_hash) or event.get("status") == "cancelled":
+                return jsonify({"detail": "このLINEの予約が見つかりません"}), 404
+            return jsonify(line_reservation_row(event))
+        events = find_bookings_by_line_user_hash(calendar_for(GROUP_INSTRUCTOR), user_hash)
+        now = datetime.now(JST)
+        rows = [line_reservation_row(event) for event in events
+                if owned_line_reservation(event, user_hash) and event_is_active(event)
+                and event_window(event)[0] > now]
+        return jsonify({"bookings": sorted(rows, key=lambda row: (row["starts_at"], row["event_id"]))})
+    except Exception as exc:
+        app.logger.warning("LINE reservation lookup failed (%s)", type(exc).__name__)
+        return jsonify({"detail": "予約内容を確認できませんでした。時間をおいて、もう一度お試しください"}), 503
+
+
+@serialized
+def cancel_line_reservation(user_hash, event_id, revision):
+    if (not re.fullmatch(r"[0-9a-f]{64}", str(user_hash))
+            or not re.fullmatch(r"[0-9a-v]{5,128}", str(event_id))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(revision))):
+        return jsonify({"detail": "予約内容を開き直してください"}), 400
+    try:
+        event = get_event(calendar_for(GROUP_INSTRUCTOR), event_id)
+        if not owned_line_reservation(event, user_hash) or event.get("status") == "cancelled":
+            return jsonify({"detail": "このLINEの予約が見つかりません"}), 404
+        if event_private(event).get("status") == "cancelled":
+            return jsonify({"ok": True, "status": "cancelled", "already_cancelled": True})
+        if not event.get("etag"):
+            return jsonify({"detail": "予約の更新情報を確認できません。時間をおいてお試しください"}), 503
+        if not hmac.compare_digest(revision, token_digest(event["etag"])):
+            return jsonify({"detail": "予約内容が変更されています。予約一覧を開き直してからご確認ください"}), 409
+        if event_window(event)[0] <= datetime.now(JST):
+            return jsonify({"detail": "開始時刻を過ぎています。変更は公式LINEのチャットでお知らせください"}), 400
+        cancel_booking_event(calendar_for(GROUP_INSTRUCTOR), event)
+        return jsonify({"ok": True, "status": "cancelled"})
+    except Exception as exc:
+        if getattr(getattr(exc, "resp", None), "status", None) == 412:
+            return jsonify({"detail": "予約内容が変更されています。予約一覧を開き直してからご確認ください"}), 409
+        app.logger.warning("LINE reservation cancellation failed (%s)", type(exc).__name__)
+        return jsonify({"detail": "キャンセル結果を確認できません。予約一覧を開き直してご確認ください"}), 503
+
+
 register_line_booking(
     app,
     settings_provider=lambda: get_settings(),
     slots_provider=lambda args: app.make_response(slot_response(args)),
     booking_provider=lambda payload, identity: app.make_response(register_booking(payload, line_identity=identity)),
+    reservations_provider=lambda user_hash, event_id=None: app.make_response(line_reservations(user_hash, event_id)),
+    cancel_provider=lambda user_hash, event_id, revision: app.make_response(cancel_line_reservation(user_hash, event_id, revision)),
     admin_required=lambda: admin_required(),
 )
 
