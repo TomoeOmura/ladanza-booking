@@ -62,8 +62,8 @@ class ReservationCards:
                            and core.moment(state["slots"][b["slot_id"]]["starts_at"]) > core.now()),
                           key=lambda b: (state["slots"][b["slot_id"]]["starts_at"], b["id"]))
         if not bookings:
-            return flex("ご予約の確認", [card("ご予約の確認", "今後のご予約はありません。", [action("予約する", "start")],
-                        note="以前の予約が表示されない場合は、専用リンクの「LINEの予約一覧に追加」から引き継げます。")])
+            return flex("ご予約の確認", [card("ご予約の確認", "このLINEアカウントで表示できる今後の予約はありません。", [action("予約する", "start")],
+                        note="切り替え前にポチコで取った予約は、管理者が引き継いでいます。以前の予約の確認・変更・キャンセルは、このトークでスタッフへお知らせください。予約の取り直しは不要です。")])
         page = min(int(page), (len(bookings) - 1) // PAGE_SIZE)
         start = page * PAGE_SIZE
         bubbles = []
