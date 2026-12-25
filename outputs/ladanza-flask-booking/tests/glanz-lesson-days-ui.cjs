@@ -15,9 +15,10 @@ const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmedia
  const next=new Date(currentMonth+'-01T00:00:00Z');next.setUTCMonth(next.getUTCMonth()+1);
  q('#bulk-next-month').click();assert.equal(q('#bulk-from').value,next.toISOString().slice(0,7)+'-01');
  change('#bulk-from','2099-01-01');change('#bulk-to','2099-01-31');change('#lesson-teacher','廣瀬 裕貴');
- const add=(weekday,time)=>{q('#bulk-week-tabs [data-weekday="'+weekday+'"]').click();q('#bulk-weekday-'+weekday+' .bulk-add-slot').click();const inputs=d.querySelectorAll('#bulk-weekday-'+weekday+' input[type=time]');const field=inputs[inputs.length-1];field.value=time;field.dispatchEvent(new w.Event('input'));};
+ const add=(weekday,time)=>{q('#bulk-week-tabs [data-weekday="'+weekday+'"]').click();q('#bulk-weekday-'+weekday+' .bulk-add-slot').click();const inputs=d.querySelectorAll('#bulk-weekday-'+weekday+' select');const field=inputs[inputs.length-1];field.value=time;field.dispatchEvent(new w.Event('input'));};
  add(0,'10:30');add(0,'11:00');add(0,'15:30');add(3,'12:00');add(6,'20:00');
  assert(q('#lesson-summary').textContent.includes('5枠'));
+ assert.equal(q('#bulk-weekday-0 select').options.length,49);assert.equal(d.querySelectorAll('#bulk-weekday-0 select')[2].selectedOptions[0].textContent,'15:30');
  assert.equal(q('#bulk-weekday-6').dataset.active,'true');assert.equal(q('#bulk-weekday-0').dataset.active,'false');
  q('#bulk-add-excluded').click();change('#bulk-excluded input','2099-01-12'); // Monday
  q('#lesson-preview').click();await settle();assert(!q('#lesson-days-review').hidden);
@@ -36,9 +37,9 @@ const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmedia
  const historyId=q('#bulk-history').options[1].value;change('#bulk-history',historyId);
  change('#bulk-from','2099-02-01');change('#bulk-to','2099-02-28');q('#bulk-add-excluded').click();change('#bulk-excluded input','2099-02-02');
  q('#bulk-load-history').click();assert.equal(q('#bulk-from').value,'2099-02-01');assert.equal(q('#bulk-to').value,'2099-02-28');assert.equal(q('#bulk-excluded input').value,'2099-02-02');
- assert.equal(d.querySelectorAll('#bulk-weekday-0 input[type=time]').length,3);assert(q('#bulk-history-status').textContent.includes('変えていません'));
+ assert.equal(d.querySelectorAll('#bulk-weekday-0 select').length,3);assert(q('#bulk-history-status').textContent.includes('変えていません'));
  change('#lesson-teacher','村松 樹');assert.equal(q('#bulk-history').options.length,1);assert(q('#bulk-load-history').disabled);
- change('#lesson-teacher','廣瀬 裕貴');change('#bulk-history',historyId);confirmResult=false;add(1,'13:00');q('#bulk-load-history').click();assert.equal(d.querySelectorAll('#bulk-weekday-1 input[type=time]').length,1);confirmResult=true;q('#bulk-load-history').click();assert.equal(d.querySelectorAll('#bulk-weekday-1 input[type=time]').length,0);
+ change('#lesson-teacher','廣瀬 裕貴');change('#bulk-history',historyId);confirmResult=false;add(1,'13:00');q('#bulk-load-history').click();assert.equal(d.querySelectorAll('#bulk-weekday-1 select').length,1);confirmResult=true;q('#bulk-load-history').click();assert.equal(d.querySelectorAll('#bulk-weekday-1 select').length,0);
  change('#bulk-from','2099-01-01');change('#bulk-to','2099-01-31');change('#bulk-excluded input','2099-01-12');q('#lesson-preview').click();await settle();assert(q('#lesson-review-summary').textContent.includes('新規 0枠、登録済み 18枠'));q('#lesson-save').click();await settle();assert(q('#status').textContent.includes('新規 0枠'));assert.equal((await w.glanzDemo.request('/api/admin/state')).slots.length,saved.slots.length);
  assert.equal((await w.glanzDemo.request('/api/admin/bulk-lessons/history')).history.length,1);
  assert.equal(network,0);dom.window.close();

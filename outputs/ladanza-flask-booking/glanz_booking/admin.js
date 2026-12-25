@@ -103,15 +103,15 @@ function renderBulkDay(i){
  const panel=q('#bulk-weekday-'+i);panel.replaceChildren(node('h4',weekNames[i]+'曜日'));
  const head=node('div',undefined,'bulk-row-labels');head.append(node('span','開始時間'),node('span','枠数'));panel.append(head);
  for(const [index,row] of bulkPattern[i].entries()){
-  const fields=node('div',undefined,'bulk-slot-row'),time=node('input'),capacity=node('input'),remove=node('button','×','quiet');
-  time.type='time';time.step='1800';time.required=true;time.value=row.time;time.setAttribute('aria-label',weekNames[i]+'曜日 '+(index+1)+'枠目の開始時間');
+  const fields=node('div',undefined,'bulk-slot-row'),time=node('select'),capacity=node('input'),remove=node('button','×','quiet');
+  time.required=true;time.append(new Option('時刻',''));for(let minute=0;minute<1440;minute+=30){const value=String(Math.floor(minute/60)).padStart(2,'0')+':'+String(minute%60).padStart(2,'0');time.append(new Option(value,value));}time.value=row.time;time.setAttribute('aria-label',weekNames[i]+'曜日 '+(index+1)+'枠目の開始時間');
   time.oninput=time.onchange=()=>{row.time=time.value;};
   capacity.type='number';capacity.value='1';capacity.min=capacity.max='1';capacity.readOnly=true;capacity.setAttribute('aria-label',weekNames[i]+'曜日 '+(index+1)+'枠目の人数（1名）');
   remove.type='button';remove.setAttribute('aria-label',weekNames[i]+'曜日 '+(index+1)+'枠目を削除');remove.onclick=()=>{bulkPattern[i].splice(index,1);renderBulkDay(i);panel.querySelector('.bulk-add-slot').focus();};
   fields.append(time,capacity,remove);panel.append(fields);
  }
  const add=node('button','＋ 予約枠を追加','quiet bulk-add-slot');add.type='button';add.disabled=bulkPattern[i].length>=48;add.setAttribute('aria-label',weekNames[i]+'曜日の予約枠を追加');
- add.onclick=()=>{const last=bulkPattern[i].at(-1)?.time||'09:30',minutes=+last.slice(0,2)*60+(+last.slice(3))+30;const next=minutes<1440?String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0'):'';bulkPattern[i].push({time:next,capacity:1});renderBulkDay(i);panel.querySelectorAll('input[type=time]').item(bulkPattern[i].length-1).focus();};
+ add.onclick=()=>{const last=bulkPattern[i].at(-1)?.time||'09:30',minutes=+last.slice(0,2)*60+(+last.slice(3))+30;const next=minutes<1440?String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0'):'';bulkPattern[i].push({time:next,capacity:1});renderBulkDay(i);panel.querySelectorAll('select').item(bulkPattern[i].length-1).focus();};
  panel.append(add);bulkSummary();
 }
 function renderBulkWeek(){for(let i=0;i<7;i++)renderBulkDay(i);}
