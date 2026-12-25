@@ -41,7 +41,7 @@ class ReservationCardsTests(unittest.TestCase):
         booking = self.store.state['bookings'][value['id']]
         booking['party_size'] = party_size
         if legacy:
-            booking.update(source='pochico', legacy_user_id='L'+BOT+'-'+user, legacy_id='original-'+str(day))
+            booking.update(source='pochico', legacy_user_id='L'+user+'-'+BOT, legacy_id='original-'+str(day))
             booking.pop('user_hash')
         return booking
 
@@ -142,9 +142,13 @@ class ReservationCardsTests(unittest.TestCase):
     def test_legacy_profile_verification_uses_exact_ids_and_bot_scope(self):
         good = self.booking(legacy=True)
         wrong_bot = self.booking(5, legacy=True)
-        wrong_bot['legacy_user_id'] = 'L'+'U'+'d'*32+'-'+USER
+        wrong_bot['legacy_user_id'] = 'L'+USER+'-'+'U'+'d'*32
         unavailable = self.booking(6, legacy=True, user=OTHER)
+        reversed_id = self.booking(7, legacy=True)
+        reversed_id['legacy_user_id'] = 'L'+BOT+'-'+USER
+        checked = []
         def api(path, token, payload=None):
+            checked.append(path)
             if path == '/info': return {'basicId': '@145eaybu', 'userId': BOT}
             if path == '/profile/'+USER: return {'userId': USER, 'displayName': '名前が変更されてもIDで照合'}
             if path == '/profile/'+OTHER: raise OSError('profile unavailable')
@@ -154,9 +158,10 @@ class ReservationCardsTests(unittest.TestCase):
             result = self.client.post('/glanz/api/admin/link-legacy', json={'offset': 0}, headers={'Authorization': 'Bearer test-admin'})
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.get_json()['bookings_linked'], 1)
-        self.assertEqual(result.get_json()['bookings_unlinked'], 2)
+        self.assertEqual(result.get_json()['bookings_unlinked'], 3)
         self.assertEqual(self.store.state['bookings'][good['id']]['name'], 'テスト表示名')
-        for booking in (wrong_bot, unavailable):
+        self.assertEqual(sorted(path for path in checked if path.startswith('/profile/')), ['/profile/'+USER, '/profile/'+OTHER])
+        for booking in (wrong_bot, unavailable, reversed_id):
             self.assertNotIn('user_hash', self.store.state['bookings'][booking['id']])
 
     def test_cancel_rechecks_owner_after_concurrent_state_change(self):
@@ -173,6 +178,7 @@ class ReservationCardsTests(unittest.TestCase):
         booking = self.booking(legacy=True)
         self.store.state['migration'] = {'source': 'pochico'}
         imported = deepcopy(self.store.state)
+        booking['legacy_calendar_event_id'] = 'verified-original-calendar-event'
         token = core.token_for(booking, 'test-glanz-secret')
         core.claim_booking(self.store, token, 'test-glanz-secret', line.signed_value('line-user-v1', USER))
         with patch.dict(os.environ, {'GLANZ_LINE_BOOKING_ENABLED': 'false'}):
@@ -181,7 +187,9 @@ class ReservationCardsTests(unittest.TestCase):
         current = self.store.state['bookings'][booking['id']]
         self.assertEqual(current['user_hash'], line.signed_value('line-user-v1', USER))
         self.assertEqual(core.token_for(current, 'test-glanz-secret'), token)
+        self.assertEqual(current['legacy_calendar_event_id'], 'verified-original-calendar-event')
 
 
 if __name__ == '__main__':
     unittest.main()
+

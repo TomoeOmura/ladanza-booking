@@ -302,10 +302,12 @@ def create_blueprint(store=None):
         verified = {}
         for identifier in identifiers[offset:offset + 4]:
             match = re.fullmatch(r"L(U[0-9a-f]{32})-(U[0-9a-f]{32})", identifier)
-            if not match or match[1] != bot["userId"]:
+            # The verified Pochico export is L<customer ID>-<bot ID>.
+            # Never identify a booking owner from a display-name match.
+            if not match or match[2] != bot["userId"]:
                 continue
             try:
-                verified[identifier] = line_profile(match[2])["user_hash"]
+                verified[identifier] = line_profile(match[1])["user_hash"]
             except Exception:
                 # Different-provider IDs, blocked users and unavailable profiles are not guessed.
                 continue
@@ -331,6 +333,8 @@ def create_blueprint(store=None):
                 if bid in state["bookings"]:
                     booking["access_nonce"] = state["bookings"][bid]["access_nonce"]
                     old = state["bookings"][bid]
+                    if old.get("legacy_id") == booking.get("legacy_id") and old.get("legacy_calendar_event_id"):
+                        booking["legacy_calendar_event_id"] = old["legacy_calendar_event_id"]
                     if old.get("legacy_user_id") == booking.get("legacy_user_id"):
                         for key in ("user_hash", "linked_at", "link_method"):
                             if key in old:
