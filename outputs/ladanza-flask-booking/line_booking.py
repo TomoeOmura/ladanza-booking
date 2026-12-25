@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 from collections import OrderedDict
 from datetime import date
 from threading import Lock
@@ -163,16 +164,18 @@ def parse_action(value):
     if not isinstance(value, str) or not value.startswith(PREFIX) or len(value) > 300:
         raise ValueError("invalid selection")
     items = parse_qs(value[len(PREFIX):], strict_parsing=True, max_num_fields=6)
-    if any(len(v) != 1 for v in items.values()) or set(items) - {"a", "m", "i", "d", "s", "n", "k"}:
+    if any(len(v) != 1 for v in items.values()) or set(items) - {"a", "m", "i", "d", "s", "n", "k", "e", "r", "p"}:
         raise ValueError("invalid selection")
     return {key: values[0] for key, values in items.items()}
 
 
 class BookingCards:
-    def __init__(self, settings_provider, slots_provider, booking_provider=None):
+    def __init__(self, settings_provider, slots_provider, booking_provider=None, reservations_provider=None, cancel_provider=None):
+        from line_reservations import ReservationCards
         self.settings_provider = settings_provider
         self.slots_provider = slots_provider
         self.booking_provider = booking_provider
+        self.reservations = ReservationCards(reservations_provider, cancel_provider)
 
     def menus(self):
         menus = self.settings_provider()["menus"]
@@ -294,11 +297,14 @@ class BookingCards:
         label = (LABELS.get(menu, MENU_IDS[menu]) + "\n" + TEACHER_IDS[teacher] + "\n" + label_day(starts_at[:10]) + " " + starts_at[11:16] + "〜"
                  + "\n予約番号：" + result["reservation_number"])
         return flex("予約が確定しました", [card("予約が確定しました", label,
-                    [{"type": "uri", "label": "予約確認・キャンセル", "uri": uri}],
-                    note="このメッセージを保管してください。電話番号を入力せず、上のボタンから予約を確認・キャンセルできます。")])
+                    [action("予約確認・キャンセル", "my")],
+                    footer={"type": "uri", "label": "この予約をWebで確認", "uri": uri},
+                    note="上のボタンから、LINEのトーク内で予約を確認・キャンセルできます。電話番号の入力は不要です。")])
 
     def respond(self, selection, user_id=None):
         step = selection.get("a")
+        if step in {"my", "cancel_view", "cancel_do"}:
+            return self.reservations.respond(selection, user_id)
         if step == "start":
             return self.menus()
         if step == "teacher":
@@ -332,8 +338,13 @@ def event_selection(event):
         return None
     if event.get("type") == "message":
         message = event.get("message", {})
-        if message.get("type") == "text" and message.get("text", "").strip() == "レッスン予約":
-            return {"a": "start"}
+        if message.get("type") == "text":
+            value = unicodedata.normalize("NFKC", str(message.get("text", ""))).strip()
+            if value == "レッスン予約":
+                return {"a": "start"}
+            value = re.sub(r"\s+", "", value).strip("[]【】「」")
+            if value in {"予約確認", "予約を確認", "予約確認・キャンセル"}:
+                return {"a": "my"}
     elif event.get("type") == "postback":
         value = event.get("postback", {}).get("data", "")
         if isinstance(value, str) and value.startswith(PREFIX):
@@ -341,8 +352,9 @@ def event_selection(event):
     return None
 
 
-def register_line_booking(app, *, settings_provider, slots_provider, admin_required, booking_provider=None):
-    cards = BookingCards(settings_provider, slots_provider, booking_provider)
+def register_line_booking(app, *, settings_provider, slots_provider, admin_required, booking_provider=None,
+                          reservations_provider=None, cancel_provider=None):
+    cards = BookingCards(settings_provider, slots_provider, booking_provider, reservations_provider, cancel_provider)
 
     @app.get("/api/admin/line-booking/status")
     def line_booking_status():
@@ -418,3 +430,4 @@ def register_line_booking(app, *, settings_provider, slots_provider, admin_requi
                 app.logger.warning("LINE booking reply failed (%s)", type(exc).__name__)
                 failed = True
         return jsonify({"ok": not failed}), 503 if failed else 200
+

@@ -178,6 +178,28 @@ def find_bookings_by_phone_hash(
             return items
 
 
+def find_bookings_by_line_user_hash(calendar_id: str, user_hash: str) -> list[dict]:
+    """Find future app reservations by the verified LINE account, never by name."""
+    items = []
+    page_token = None
+    api = service().events()
+    while True:
+        response = api.list(
+            calendarId=calendar_id,
+            privateExtendedProperty=f"line_user_hash={user_hash}",
+            timeMin=datetime.now(JST).isoformat(),
+            singleEvents=True, showDeleted=False, orderBy="startTime",
+            maxResults=100, pageToken=page_token,
+        ).execute()
+        for event in response.get("items", []):
+            private = event.get("extendedProperties", {}).get("private", {})
+            if private.get("source") == "ladanza-booking" and private.get("line_user_hash") == user_hash:
+                items.append(event)
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            return items
+
+
 def create_event(calendar_id: str, start: datetime, end: datetime, booking: dict, event_id: str | None = None) -> dict:
     private = {
         "source": "ladanza-booking",
