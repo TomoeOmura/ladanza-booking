@@ -89,6 +89,14 @@ def create_blueprint(store=None):
     def admin_page():
         return send_from_directory(BASE, "admin.html")
 
+    @bp.get("/staff/start")
+    def staff_start():
+        return send_from_directory(BASE, "staff-start.html")
+
+    @bp.get("/staff-start.js")
+    def staff_start_script():
+        return send_from_directory(BASE, "staff-start.js")
+
     @bp.get("/admin.webmanifest")
     def admin_manifest():
         return send_from_directory(BASE, "admin.webmanifest", mimetype="application/manifest+json")
@@ -218,7 +226,31 @@ def create_blueprint(store=None):
     def staff_list():
         require_admin()
         state, _ = store.read()
-        return {"accounts": [staff.public_account(a) for a in state.get("staff_accounts", {}).values()]}
+        return {"accounts": [{**staff.public_account(a), "invitation": staff.invitation(a)}
+                             for a in state.get("staff_accounts", {}).values()]}
+
+    @bp.post("/api/admin/staff/invite")
+    def staff_invite():
+        require_admin()
+        return staff.invite_account(store, request.get_json(silent=True))
+
+    @bp.post("/api/admin/staff/<account_id>/invite")
+    def staff_reinvite(account_id):
+        require_admin()
+        return staff.invite_account(store, request.get_json(silent=True), account_id)
+
+    @bp.post("/api/admin/invitations/<action>")
+    def staff_activate(action):
+        args = request.get_json(silent=True)
+        if not isinstance(args, dict) or (request.content_length or 0) > 4096:
+            raise core.BookingError("入力内容を確認してください")
+        if request.headers.get("Origin") and request.headers["Origin"] != public_url().split("/glanz")[0]:
+            raise core.BookingError("初回設定画面から操作してください", 403)
+        if action == "inspect":
+            return staff.inspect_invitation(store, args.get("token"))
+        if action == "activate":
+            return staff.activate_invitation(store, args.get("token"), args.get("password"))
+        raise core.BookingError("画面を確認してください", 404)
 
     @bp.post("/api/admin/staff")
     def staff_create():
@@ -295,6 +327,21 @@ def create_blueprint(store=None):
         successes = sum(project(state, b) for b in batch)
         return {"succeeded": successes, "pending": len(batch) - successes, "total": len(future),
                 "next_offset": offset + 4 if offset + 4 < len(future) else None}
+
+    @bp.post("/api/admin/preflight")
+    def preflight():
+        require_admin()
+        from .preflight import run
+        args = request.get_json(silent=True) or {}
+        if not isinstance(args, dict):
+            raise core.BookingError("確認ボタンから操作してください")
+        try:
+            return run(store, args.get("request_id"))
+        except core.BookingError:
+            raise
+        except Exception as exc:
+            current_app.logger.warning("Glanz preflight incomplete (%s)", type(exc).__name__)
+            raise core.BookingError("動作確認が完了しませんでした。カレンダーの動作確認用予定と接続設定を確認してください", 503)
 
     @bp.post("/api/admin/link-legacy")
     def link_legacy():

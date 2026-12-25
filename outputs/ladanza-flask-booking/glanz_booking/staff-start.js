@@ -1,0 +1,9 @@
+(()=>{
+ const q=s=>document.querySelector(s),token=location.hash.slice(1);history.replaceState(null,'',location.pathname);let busy=false;
+ async function api(action,payload){const r=await fetch('/glanz/api/admin/invitations/'+action,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(payload)}),data=await r.json();if(!r.ok)throw Error(data.detail||'初回設定リンクを確認できませんでした');return data;}
+ function visible(show){for(const id of ['invite-password','invite-confirm'])q('#'+id).type=show?'text':'password';q('#invite-show').setAttribute('aria-pressed',String(show));q('#invite-show').textContent=show?'パスワードを隠す':'パスワードを表示';}
+ q('#invite-show').onclick=()=>visible(q('#invite-password').type==='password');document.addEventListener('visibilitychange',()=>{if(document.hidden)visible(false);});
+ async function start(){try{const person=await api('inspect',{token});q('#invite-person').textContent=person.name+' さん';q('#invite-username').value=person.username;q('#invite-message').textContent='ご自分で使うパスワードを設定してください。';q('#invite-form').hidden=false;}catch(e){q('#invite-message').textContent=e.message;}}
+ q('#invite-form').onsubmit=async e=>{e.preventDefault();if(busy)return;const password=q('#invite-password').value;if(password!==q('#invite-confirm').value){q('#invite-message').textContent='パスワードが一致していません。もう一度入力してください。';return;}busy=true;q('#invite-save').disabled=true;try{await api('activate',{token,password});visible(false);q('#invite-password').value=q('#invite-confirm').value='';q('#invite-form').hidden=true;q('#invite-message').textContent='初回設定が完了しました。「予約管理画面へ」を押し、ログイン方法「スタッフ」を選んでログインしてください。';}catch(error){q('#invite-message').textContent=error.message;}finally{busy=false;q('#invite-save').disabled=false;}};
+ if(token)start();else q('#invite-message').textContent='管理者から届いた初回設定リンクを開いてください。';
+})();
