@@ -8,13 +8,13 @@ function japanToday(){
 
 let monthOverview=null,monthRequestNumber=0,calendarMonth='';
 function switchAdminView(view){
-  if(view==='bookings'&&!commitVisible())return;
-  const showingBookings=view==='bookings';
-  $('#bookingOverview').classList.toggle('hidden',!showingBookings);
-  $('#scheduleEditor').classList.toggle('hidden',showingBookings);
-  $('#bookingsTab').setAttribute('aria-pressed',String(showingBookings));
-  $('#scheduleTab').setAttribute('aria-pressed',String(!showingBookings));
-  if(showingBookings){$('#unsavedNotice').classList.toggle('hidden',!changes().length);loadDailyBookings();loadMonthBookings()}
+ if(view!=='settings'&&!commitVisible())return;
+ for(const [name,panel,tab] of [['management','deskOverview','managementTab'],['bookings','bookingOverview','bookingsTab'],['settings','scheduleEditor','scheduleTab'],['staff','staffOverview','staffTab']]){
+  $('#'+panel)?.classList.toggle('hidden',view!==name);$('#'+tab)?.setAttribute('aria-pressed',String(view===name));
+ }
+ if(view==='bookings'){$('#unsavedNotice').classList.toggle('hidden',!changes().length);loadDailyBookings();loadMonthBookings();}
+ if(view==='management'&&typeof loadDesk==='function')loadDesk();
+ if(view==='staff'&&typeof loadStaff==='function')loadStaff();
 }
 function initializeDailyOverview(){
   if(dailyInitialized)return;dailyInitialized=true;
@@ -140,3 +140,4 @@ async function openBookingRecovery(row,content,button){
   }catch(error){message.textContent=error.message}
   finally{button.disabled=false}
 }
+

@@ -14,7 +14,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, g, jsonify, request, send_from_directory
+import sys
+import ladanza_staff
+from booking_guard import serialized
 
 from line_notification import send_line_admin_notification
 from line_booking import line_booking_request_key, public_url as line_public_url, register_line_booking
@@ -216,6 +219,14 @@ def overlaps(start: datetime, end: datetime, other_start: datetime, other_end: d
     return start < other_end and end > other_start
 
 
+def booking_people(event: dict | None) -> int:
+    try:
+        value = int(event_private(event or {}).get("party_size", 1))
+        return value if 1 <= value <= 100 else 1
+    except (ValueError, TypeError):
+        return 1
+
+
 def matching_group_event(event: dict, menu: str, instructor: str, start: datetime) -> bool:
     private = event_private(event)
     if private.get("source") != "ladanza-booking" or not event_is_active(event):
@@ -390,10 +401,31 @@ def valid_business_start(start: datetime, duration: int, settings: dict, instruc
             and slot_window_enabled(start, duration, settings, instructor))
 
 
+def staff_actor():
+    if not hasattr(g, "ladanza_actor"):
+        try:
+            g.ladanza_actor = ladanza_staff.authenticate(request.headers.get("X-Admin-Token", ""))
+        except ladanza_staff.StaffError:
+            raise
+        except Exception as exc:
+            app.logger.error("Staff authentication lookup failed error_type=%s", type(exc).__name__)
+            raise ladanza_staff.StaffError("ログイン設定を確認できません。少し待ってお試しください", 503) from exc
+    return g.ladanza_actor
+
+
 def admin_required() -> bool:
-    configured = os.getenv("ADMIN_TOKEN", "")
-    supplied = request.headers.get("X-Admin-Token", "")
-    return bool(configured) and secrets.compare_digest(supplied, configured)
+    try:
+        staff_actor()
+        return True
+    except ladanza_staff.StaffError as exc:
+        if exc.status == 401:
+            return False
+        raise
+
+
+@app.errorhandler(ladanza_staff.StaffError)
+def staff_error(exc):
+    return jsonify({"detail": str(exc)}), exc.status
 
 
 def reservation_number(event_id: str) -> str:
@@ -450,6 +482,27 @@ def admin_icon(filename):
 @app.get("/admin.webmanifest")
 def admin_manifest():
     return send_from_directory(BASE, "admin.webmanifest", mimetype="application/manifest+json")
+
+
+@app.get("/admin-desk.js")
+@app.get("/admin-desk.css")
+@app.get("/admin-practice.js")
+@app.get("/staff-start.js")
+def admin_desk_asset():
+    return send_from_directory(BASE, request.path.rsplit("/", 1)[-1])
+
+
+@app.get("/staff/start")
+def staff_start():
+    response = send_from_directory(BASE, "staff-start.html")
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.get("/admin/practice")
+def admin_practice():
+    return send_from_directory(BASE, "admin-practice.html")
 
 
 @app.get("/admin-bookings.js")
@@ -548,7 +601,7 @@ def slot_response(args):
                 continue
             matching = [event for event in events if is_group and matching_group_event(event, menu_name, instructor, cursor)]
             blocked = any(event_blocks(event, instructor, cursor, end, menu_name if is_group else None) for event in events)
-            booked = len(matching) if is_group else (1 if blocked else 0)
+            booked = sum(booking_people(event) for event in matching) if is_group else (1 if blocked else 0)
             available = cursor > now and not blocked and booked < capacity
             details = session_details(schedule, target, label)
             result.append({"id": slot_id, "instructor": instructor, "starts_at": cursor.isoformat(),
@@ -564,6 +617,7 @@ def book():
     return register_booking(request.get_json(silent=True) or {})
 
 
+@serialized
 def register_booking(payload, *, line_identity=None):
     """Only the verified webhook supplies line_identity; JSON fields cannot opt in."""
     if not isinstance(payload, dict):
@@ -648,14 +702,15 @@ def register_booking(payload, *, line_identity=None):
                         and private.get("line_user_hash") == line_identity["user_hash"]
                         and private.get("menu") == payload["menu"] and private.get("instructor") == instructor
                         and private.get("starts_at") == start.isoformat() and private.get("line_nonce")):
-                    original_key = line_booking_request_key(line_identity["user_hash"], payload["menu"], instructor,
-                                                            private["starts_at"], private["line_nonce"])
+                    original_key = line_booking_request_key(line_identity["user_hash"], private.get("line_original_menu", payload["menu"]),
+                                                            private.get("line_original_instructor", instructor),
+                                                            private.get("line_original_starts_at", private["starts_at"]), private["line_nonce"])
                     original_token = reservation_token(event["id"], original_key)
                     return jsonify(booking_response(event, public_url, original_token)), 200
         matching = [event for event in events if is_group and matching_group_event(event, payload["menu"], instructor, start)]
         if any(event_blocks(event, instructor, start, end, payload["menu"] if is_group else None) for event in events):
             return jsonify({"detail": "この講師は同じ時間帯に別の予約があります"}), 409
-        if is_group and len(matching) >= capacity:
+        if is_group and sum(booking_people(event) for event in matching) >= capacity:
             return jsonify({"detail": "この回は満員です"}), 409
         consent_at = datetime.now(JST).isoformat()
         event_payload = {"menu": payload["menu"], "instructor": instructor, "name": name,
@@ -709,7 +764,7 @@ def admin_settings_get():
         return jsonify({"detail": "認証に失敗しました"}), 401
     try:
         settings = get_settings(force=True)
-        return jsonify({**settings, "revision": settings_revision(settings), "published": published_settings()})
+        return jsonify({**settings, "revision": settings_revision(settings), "published": published_settings(), "actor": staff_actor()})
     except Exception:
         app.logger.exception("Calendar-backed settings lookup failed")
         return jsonify({"detail": "設定を取得できませんでした"}), 503
@@ -787,7 +842,7 @@ def admin_availability(target: date, settings: dict, events: list[dict], now: da
                 continue
             if not slot_window_enabled(start, duration, settings, resource):
                 continue
-            booked = sum(matching_group_event(event, group_menu, instructor, start) for event in events) if group_menu else 0
+            booked = sum(booking_people(event) for event in events if matching_group_event(event, group_menu, instructor, start)) if group_menu else 0
             blocked = any(event_blocks(event, instructor, start, end, group_menu) for event in events)
             if not blocked and booked < capacity:
                 free.append({"start": label, "end": end.strftime("%H:%M"), "remaining": capacity - booked})
@@ -798,7 +853,7 @@ def admin_availability(target: date, settings: dict, events: list[dict], now: da
 
 def overview_events(events: list[dict]) -> list[dict]:
     return [event for event in events if event.get("status") != "cancelled"
-            and event_private(event).get("source") != "ladanza-booking-settings"]
+            and event_private(event).get("source") not in {"ladanza-booking-settings", ladanza_staff.SOURCE}]
 
 
 @app.get("/api/admin/month")
@@ -870,6 +925,7 @@ def admin_daily_bookings():
 
 
 @app.put("/api/admin/settings")
+@serialized
 def admin_settings_put():
     if not admin_required():
         return jsonify({"detail": "認証に失敗しました"}), 401
@@ -1097,11 +1153,15 @@ register_line_booking(
     admin_required=lambda: admin_required(),
 )
 
+from ladanza_desk import create_blueprint as create_ladanza_desk
+app.register_blueprint(create_ladanza_desk(sys.modules[__name__]))
+
 from glanz_booking import create_blueprint as create_glanz_blueprint
 app.register_blueprint(create_glanz_blueprint(), url_prefix="/glanz")
 
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8000")), debug=os.getenv("FLASK_DEBUG") == "1")
+
 
 
