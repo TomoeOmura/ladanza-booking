@@ -46,6 +46,23 @@ class PreflightTests(unittest.TestCase):
             repeated = self.request()
             self.assertEqual(repeated.status_code, 200, repeated.json)
             self.assertEqual(len(self.calendar.records), 2)
+    def test_google_omitting_default_busy_value_is_accepted(self):
+        original_get = self.calendar.get
+        def without_default(**kwargs):
+            operation = original_get(**kwargs)
+            original_execute = operation.execute
+            def execute():
+                event = original_execute()
+                if event.get('transparency') == 'opaque':
+                    event.pop('transparency')
+                return event
+            operation.execute = execute
+            return operation
+        with patch.object(self.calendar, 'get', side_effect=without_default), patch('glanz_booking.preflight.line.line_api', return_value={}):
+            response = self.request()
+            self.assertEqual(response.status_code, 200, response.json)
+            self.assertTrue(response.json['checks']['calendar_booking'])
+            self.assertTrue(response.json['checks']['calendar_cancellation'])
     def test_line_validation_failure_keeps_test_cancelled_and_does_not_report_success(self):
         with patch('glanz_booking.preflight.line.line_api', side_effect=RuntimeError('test error')):
             response = self.request()
