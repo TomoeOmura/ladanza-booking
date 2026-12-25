@@ -1,0 +1,37 @@
+/* La Danza staff pages use burgundy to distinguish them from Glanz. */
+:root {
+  --g: #742c45;
+  --bg: #fbf6f7;
+  --line: #e4d5da;
+  --mint: #f3e3e9;
+  --muted: #755e66;
+}
+a { color: var(--g); }
+header { border-bottom: 4px solid #c68e9f; }
+.brand { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; line-height: 1.35; }
+.brand .brand-japanese { font: 700 16px/1.5 system-ui, sans-serif; letter-spacing: .04em; }
+.brand small { font-size: 11px; letter-spacing: .05em; opacity: .9; }
+.desk-user { flex-shrink: 0; }
+.teacher-tab { background: #f6edf0; }
+.save-bar { box-shadow: 0 5px 24px #742c4518; }
+dialog::backdrop, .desk-dialog::backdrop { background: #35212aa6; }
+.desk-dialog { color: var(--g); }
+.desk-table-panel, .desk-table th, .desk-table td, .desk-pagination,
+.desk-account, .desk-form-grid textarea, .desk-scroll-hint { border-color: var(--line); }
+.desk-table th { background: #f5e9ed; color: #754454; }
+.desk-sort, .desk-time { color: var(--g); }
+.desk-subtle, .desk-empty, .desk-scroll-hint { color: var(--muted); }
+.desk-customer { color: #71394c; background: #f7e8ee; }
+.desk-pagination button[aria-current=page] { background: var(--g); }
+.desk-card { border-color: var(--line); background: #fdf9fa; }
+.desk-memo { background: #f5e9ed; }
+.desk-invitation a { color: var(--g); }
+.daily-card { border-left-color: #b77c8f; }
+.invitation-brand { font-weight: 700; }
+@media(max-width:720px) {
+  header { padding: 14px 16px; }
+  .brand { font-size: 24px; }
+  .brand .brand-japanese { font-size: 15px; }
+  .desk-table th:first-child, .desk-table td:first-child { box-shadow: 1px 0 var(--line); }
+  .desk-table th:last-child, .desk-table td:last-child { box-shadow: -1px 0 var(--line); }
+}

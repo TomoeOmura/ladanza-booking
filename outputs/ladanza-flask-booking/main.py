@@ -486,6 +486,7 @@ def admin_manifest():
 
 @app.get("/admin-desk.js")
 @app.get("/admin-desk.css")
+@app.get("/admin-ladanza-theme.css")
 @app.get("/admin-practice.js")
 @app.get("/staff-start.js")
 def admin_desk_asset():
