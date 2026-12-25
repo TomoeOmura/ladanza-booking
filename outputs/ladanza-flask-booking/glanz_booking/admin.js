@@ -155,6 +155,40 @@ function bulkPayload(){
  for(const [i,rows] of bulkPattern.entries()){const times=rows.map(r=>r.time);if(times.some(t=>!/^([01][0-9]|2[0-3]):(00|30)$/.test(t)))throw Error(weekNames[i]+'曜日：開始時間を30分単位で指定してください。');if(new Set(times).size!==times.length)throw Error(weekNames[i]+'曜日：同じ開始時間が重複しています。');}
  return {instructor:q('#lesson-teacher').value,from,to,excluded_dates:excluded,weekdays:Object.fromEntries(bulkPattern.map((rows,i)=>[String(i),rows.map(r=>({...r}))]))};
 }
+function renderBulkReviewCalendar(plan,result){
+ const dates=new Map(result.dates.map(item=>[item.date,item])),excluded=new Set(plan.excluded_dates),calendars=q('#lesson-review-calendars');
+ let selected=null;calendars.replaceChildren();q('#lesson-review-day').textContent='日付を選んでください';q('#lesson-review-day-summary').textContent='カレンダーの日付を押すと、予約枠の時間を表示します。';q('#lesson-review-list').replaceChildren();q('#lesson-calendar-back').hidden=true;
+ function showDay(date,button){
+  if(selected)selected.setAttribute('aria-pressed','false');selected=button;button.setAttribute('aria-pressed','true');
+  const item=dates.get(date);q('#lesson-review-day').textContent=date.slice(0,4)+'年'+lessonDateLabel(date)+' の予約枠';
+  q('#lesson-review-day-summary').textContent=item?item.times.length+'枠（新規 '+item.created+'枠・登録済み '+item.existing+'枠）':excluded.has(date)?'除外日のため、新しい枠は作りません。':'この日に登録する枠はありません。';
+  q('#lesson-review-list').replaceChildren(...(item?.times||[]).map(time=>{const row=node('li');row.append(node('strong',time),node('span','30分・1名'));return row;}));
+  q('#lesson-calendar-back').hidden=false;
+  if(window.innerWidth<=900){q('#lesson-review-day').focus({preventScroll:true});q('#lesson-review-detail').scrollIntoView({block:'nearest'});}
+ }
+ q('#lesson-calendar-back').onclick=()=>{if(selected){selected.focus({preventScroll:true});selected.scrollIntoView({block:'center'});}};
+ const end=new Date(plan.to+'T00:00:00Z'),month=new Date(plan.from.slice(0,7)+'-01T00:00:00Z');
+ for(;month<=end;month.setUTCMonth(month.getUTCMonth()+1)){
+  const year=month.getUTCFullYear(),number=month.getUTCMonth()+1,key=String(year).padStart(4,'0')+'-'+String(number).padStart(2,'0'),table=node('table',undefined,'bulk-review-calendar');table.dataset.month=key;
+  table.append(node('caption',year+'年'+number+'月'));const head=node('thead'),headers=node('tr');
+  for(const name of [...'日月火水木金土']){const th=node('th',name);th.scope='col';headers.append(th);}head.append(headers);table.append(head);
+  const body=node('tbody'),last=new Date(Date.UTC(year,number,0)).getUTCDate(),offset=month.getUTCDay();
+  for(let week=0;week<Math.ceil((offset+last)/7);week++){
+   const row=node('tr');for(let weekday=0;weekday<7;weekday++){
+    const cell=node('td'),day=week*7+weekday-offset+1;
+    if(day>=1&&day<=last){
+     const date=key+'-'+String(day).padStart(2,'0'),item=dates.get(date),outside=date<plan.from||date>plan.to,button=node('button',undefined,'quiet bulk-review-date');button.type='button';button.dataset.reviewDate=date;button.disabled=outside;button.setAttribute('aria-pressed','false');
+     button.append(node('span',String(day),'bulk-review-day-number'));
+     if(item)button.append(node('span',item.times.length+'枠','bulk-review-count'));
+     else if(!outside&&excluded.has(date))button.append(node('span','除外','bulk-review-excluded'));
+     button.setAttribute('aria-label',date.replace(/-/g,'/')+' '+lessonDateLabel(date)+(outside?' 期間外':item?' '+item.times.length+'枠（新規 '+item.created+'枠・登録済み '+item.existing+'枠）':excluded.has(date)?' 除外日':' 登録する枠なし'));
+     button.onclick=()=>showDay(date,button);cell.append(button);
+    }
+    row.append(cell);
+   }body.append(row);
+  }table.append(body);calendars.append(table);
+ }
+}
 q('#lesson-back').onclick=()=>{bulkPlan=null;q('#lesson-days-review').hidden=true;q('#lesson-days-edit').hidden=false;q('#lesson-preview').focus();};
 q('#lesson-days-form').onsubmit=event=>{
  event.preventDefault();run(async()=>{
@@ -162,8 +196,8 @@ q('#lesson-days-form').onsubmit=event=>{
   if(q('#lesson-days-review').hidden){
    await busy(q('#lesson-preview'),async()=>{const plan=bulkPayload(),result=await api('/api/admin/bulk-lessons/preview','POST',plan);bulkPlan=plan;
     q('#lesson-review-summary').textContent=plan.instructor+' ／ '+plan.from.replace(/-/g,'/')+'〜'+plan.to.replace(/-/g,'/')+'\n'+result.days+'日・'+result.total+'枠（新規 '+result.created+'枠、登録済み '+result.existing+'枠）'+'\n除外日 '+result.excluded_days+'日 ／ 過去の時間 '+result.skipped_past+'枠を除外';
-    q('#lesson-review-list').replaceChildren(...result.dates.map(item=>{const li=node('li');li.append(node('strong',lessonDateLabel(item.date)),node('p',item.times.join(' ／ ')),node('small','新規 '+item.created+'枠 ／ 登録済み '+item.existing+'枠'));return li;}));
-    q('#lesson-days-edit').hidden=true;q('#lesson-days-review').hidden=false;q('#lesson-save').focus();});return;
+    renderBulkReviewCalendar(plan,result);
+    q('#lesson-days-edit').hidden=true;q('#lesson-days-review').hidden=false;q('#lesson-review-heading').focus();});return;
   }
   await busy(q('#lesson-save'),async()=>{if(!bulkPlan)throw Error('登録内容を確認してください。');const plan=bulkPlan,result=await api('/api/admin/bulk-lessons','POST',plan);closeDialog('lesson-days-dialog');q('#day').value=result.dates[0].date;future=false;await refresh();q('#teacher-filter').value=plan.instructor;render();setTab('availability');say(plan.instructor+'：'+result.days+'日分を一括登録しました。新規 '+result.created+'枠、登録済み '+result.existing+'枠はそのままです。曜日と時間を履歴に保存しました。');bulkPlan=null;});
  },'#lesson-error');
