@@ -230,6 +230,50 @@ class GlanzTests(unittest.TestCase):
             self.assertEqual(webhook({'type':'message','message':{'type':'text','text':'[予約を確認]'}}).status_code,200)
             self.assertIn('キャンセルする',json.dumps(replies[-1],ensure_ascii=False))
 
+    def test_rich_menu_buttons_open_separate_lesson_and_salon_screens(self):
+        replies = []
+        bot = 'U' + 'b' * 32
+        def api(path, token, payload=None):
+            if path == '/info':
+                return {'basicId': '@145eaybu', 'userId': bot}
+            if path == '/message/reply':
+                replies.append(payload['messages'][0])
+                return {}
+            raise AssertionError(path)
+        def post(event):
+            event = {'source': {'type': 'user', 'userId': 'U' + 'a' * 32},
+                     'replyToken': str(len(replies)), **event}
+            body = json.dumps({'destination': bot, 'events': [event]}).encode()
+            signature = base64.b64encode(hmac.new(b'test-glanz-secret', body, hashlib.sha256).digest()).decode()
+            response = self.client.post('/glanz/line/webhook', data=body, headers={'X-Line-Signature': signature})
+            self.assertEqual(response.status_code, 200)
+            return replies[-1]
+        def actions(message):
+            return [item['contents'][0]['action'] for item in message['contents']['body']['contents']
+                    if item.get('layout') == 'horizontal']
+        before = deepcopy(self.store.state)
+        with patch.object(line, 'line_api', side_effect=api):
+            for title in ('レッスン予約', '[レッスン予約]', '［レッスン予約］'):
+                lesson = post({'type': 'message', 'message': {'type': 'text', 'text': title}})
+                self.assertEqual(lesson['altText'], 'Glänz｜先生を選ぶ')
+                self.assertEqual([item['label'] for item in actions(lesson)],
+                                 [name + '先生' for key, name in line.TEACHER_IDS.items() if key != 'studio'])
+                self.assertNotIn(core.SALON, json.dumps(lesson, ensure_ascii=False))
+            teacher_dates = post({'type': 'postback', 'postback': {'data': actions(lesson)[0]['data']}})
+            back = teacher_dates['contents']['footer']['contents'][0]['action']['data']
+            self.assertEqual(post({'type': 'postback', 'postback': {'data': back}}), lesson)
+            for title in ('サロン予約', '[サロン予約]', '［サロン予約］'):
+                salon_dates = post({'type': 'message', 'message': {'type': 'text', 'text': title}})
+                self.assertEqual(salon_dates['altText'], 'Glänz｜予約日程を選ぶ')
+                self.assertIn(core.SALON, json.dumps(salon_dates, ensure_ascii=False))
+                self.assertEqual(line.parse_action(actions(salon_dates)[0]['data']),
+                                 {'a': 'times', 'm': 'salon', 'i': 'studio', 'd': START[:10]})
+                self.assertNotIn('個人レッスン', json.dumps(salon_dates, ensure_ascii=False))
+            legacy = post({'type': 'message', 'message': {'type': 'text', 'text': '[予約を希望]'}})
+            self.assertEqual(legacy['altText'], 'Glänz｜ご予約先を選ぶ')
+            self.assertEqual(len(actions(legacy)), 6)
+        self.assertEqual(self.store.state, before)
+
     def test_invalid_webhook_does_not_mutate(self):
         r=self.client.post('/glanz/line/webhook',json={'events':[]},headers={'X-Line-Signature':'invalid'})
         self.assertEqual(r.status_code,403)
