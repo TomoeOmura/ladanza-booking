@@ -168,7 +168,10 @@ def set_route(api, source, destination, state, previous, **extra):
                'description': '予約システムの保存先です。削除・変更しないでください。',
                'start': {'dateTime': '2000-01-01T00:00:00+09:00'},
                'end': {'dateTime': '2000-01-01T00:01:00+09:00'},
-               'visibility': 'private', 'transparency': 'transparent',
+               # This record contains no customer data or credentials. Inherit
+               # the existing calendar ACL so a limited writer can maintain it.
+               # Routing values remain private extended properties.
+               'visibility': 'default', 'transparency': 'transparent',
                'reminders': {'useDefault': False},
                'extendedProperties': {'private': {'source': ROUTE_SOURCE, 'state': state,
                    'destination': destination, 'updated_at': datetime.now(timezone.utc).isoformat(),
