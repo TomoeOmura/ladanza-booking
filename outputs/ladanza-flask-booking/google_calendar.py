@@ -40,7 +40,17 @@ def service():
 def calendar_for(instructor: str) -> str:
     """Return the single La Danza calendar used by every instructor."""
     del instructor
-    return os.environ["GOOGLE_CALENDAR_ID"]
+    root = os.environ["GOOGLE_CALENDAR_ID"]
+    if os.getenv('LADANZA_CALENDAR_ROUTING') not in {'true', 'required'}:
+        return root
+    from calendar_transfer import resolve
+    return resolve(service(), root)
+
+
+def assert_calendar_writable(calendar_id: str) -> None:
+    if os.getenv('LADANZA_CALENDAR_ROUTING') in {'true', 'required'}:
+        from calendar_transfer import assert_writable
+        assert_writable(service(), os.environ['GOOGLE_CALENDAR_ID'], calendar_id)
 
 
 def _event_datetime(value: dict, *, end: bool = False) -> datetime:
@@ -107,6 +117,20 @@ def get_busy_periods(
 
 def list_calendar_events(calendar_id: str, start: datetime, end: datetime) -> list[dict]:
     """Return every non-deleted event in a time range."""
+    if os.getenv('LADANZA_CALENDAR_ROUTING') in {'true', 'required'}:
+        from calendar_transfer import list_events, owned, resolve
+        api = service()
+        root = os.environ['GOOGLE_CALENDAR_ID']
+        active = resolve(api, root)
+        if calendar_id != active:
+            raise RuntimeError('予約の保存先が更新されました。再読み込みしてください')
+        filters = {'timeMin': start.isoformat(), 'timeMax': end.isoformat(),
+                   'singleEvents': True, 'orderBy': 'startTime'}
+        rows = list_events(api, active, **filters)
+        if active != root:
+            # Preserve manually entered studio closures in their original calendar.
+            rows += [e for e in list_events(api, root, **filters) if not owned(e)]
+        return rows
     items: list[dict] = []
     page_token = None
     while True:
@@ -251,6 +275,7 @@ def create_event(calendar_id: str, start: datetime, end: datetime, booking: dict
         lambda http_response: response_status.update(value=getattr(http_response, "status", None))
     )
     try:
+        assert_calendar_writable(calendar_id)
         response = request.execute()
     except HttpError as exc:
         status = getattr(exc.resp, "status", None)
@@ -295,6 +320,7 @@ def update_booking_contact(calendar_id: str, event: dict, phone: str, phone_hash
         body={"description": "\n".join(lines), "extendedProperties": {"private": private}},
     )
     operation.headers["If-Match"] = event["etag"]
+    assert_calendar_writable(calendar_id)
     return operation.execute()
 
 
@@ -312,6 +338,7 @@ def cancel_booking_event(calendar_id: str, event: dict) -> dict:
     )
     if event.get("etag"):
         operation.headers["If-Match"] = event["etag"]
+    assert_calendar_writable(calendar_id)
     return operation.execute()
 
 
@@ -345,6 +372,7 @@ def save_calendar_settings(calendar_id: str, settings: dict) -> dict:
         "extendedProperties": {"private": private},
     }
     existing = get_event(calendar_id, SETTINGS_EVENT_ID)
+    assert_calendar_writable(calendar_id)
     if existing:
         return service().events().update(
             calendarId=calendar_id, eventId=SETTINGS_EVENT_ID, body=body
@@ -355,6 +383,7 @@ def save_calendar_settings(calendar_id: str, settings: dict) -> dict:
 def delete_event(calendar_id: str, event_id: str | None):
     if event_id:
         try:
+            assert_calendar_writable(calendar_id)
             service().events().delete(calendarId=calendar_id, eventId=event_id).execute()
         except HttpError as exc:
             if getattr(exc.resp, "status", None) != 404:
