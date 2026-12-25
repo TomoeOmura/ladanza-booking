@@ -203,6 +203,13 @@ def create_event(calendar_id: str, start: datetime, end: datetime, booking: dict
         description = f"講師: {booking['instructor']}\nお名前: {booking['name']}\n電話: 未取得（LINE予約）\n予約者名の種類: LINE表示名"
     if booking.get("email"):
         description += f"\nメール: {booking['email']}"
+    if booking.get("source") == "staff":
+        private.update(party_size=str(booking.get("party_size", 1)), staff_name=booking["staff_name"],
+                       staff_id=booking["staff_id"], desk_request_hash=booking["desk_request_hash"],
+                       staff_updated_at=datetime.now(JST).isoformat())
+        description += "\n人数: " + private["party_size"]
+        if booking.get("staff_memo"):
+            description += "\n\n【La Danzaスタッフメモ】\n" + booking["staff_memo"]
     event = {"summary": f"La Danza｜{booking['menu']}｜{booking['name']}",
              "description": description,
              "start": {"dateTime": start.isoformat(), "timeZone": "Asia/Tokyo"},
@@ -338,4 +345,5 @@ def test_calendar_connection(calendar_id: str) -> dict:
         return {"connected": True, "calendar_id": calendar_id, "summary": calendar.get("summary", "La Danza予約用")}
     except Exception as exc:
         return {"connected": False, "calendar_id": calendar_id, "message": str(exc)[:160]}
+
 
