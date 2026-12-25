@@ -20,9 +20,10 @@ if (new URLSearchParams(location.search).get('demo') === '1') {
     let bulkHistory = [];
     const count = sid => bookings.filter(b=>b.slot_id===sid&&b.status==='confirmed').reduce((n,b)=>n+b.party_size,0);
     const detail = b => ({...b,...Object.fromEntries(['menu','instructor','starts_at','session'].map(k=>[k,slots.find(s=>s.id===b.slot_id)[k]])),line_linked:false});
+    function slotDetail(slot){let deadline=new Date(slot.starts_at);if(slot.instructor==='大村 友恵')deadline=new Date(deadline.getTime()-5*3600000);else if(slot.instructor==='別當 純也'){const previous=new Date(slot.starts_at.slice(0,10)+'T00:00:00Z');previous.setUTCDate(previous.getUTCDate()-1);deadline=new Date(previous.toISOString().slice(0,10)+'T22:00:00+09:00');}return {...slot,booking_deadline:deadline.toISOString()};}
     function change(b, action, before) {b.history.push({at:new Date().toISOString(),actor:'練習中のスタッフ',action,before,after:{slot_id:b.slot_id,name:b.name,party_size:b.party_size,memo:b.memo,status:b.status}});b.version++;}
     return {async request(path,method,body) {
-      if(path==='/api/admin/state')return structuredClone({slots,bookings:bookings.map(detail),actor:{id:'practice',name:'練習中のスタッフ',role:'reception'},migration:null,intake_enabled:true});
+      if(path==='/api/admin/state')return structuredClone({slots:slots.map(slotDetail),bookings:bookings.map(detail),actor:{id:'practice',name:'練習中のスタッフ',role:'reception'},migration:null,intake_enabled:true});
       if(path==='/api/admin/bookings'&&requests.has(body.request_id))return {ok:true,calendar_synced:true,booking_id:requests.get(body.request_id)};
       if(path.startsWith('/api/admin/bookings')&&method==='POST'){
         const bid=path.split('/')[4],existing=bookings.find(b=>b.id===bid);

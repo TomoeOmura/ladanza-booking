@@ -192,7 +192,8 @@ def create_blueprint(store=None):
                 value.pop("reservation_url", None)
                 value.pop("legacy_claim_url", None)
             bookings.append(value)
-        return {"slots": [s for s in state["slots"].values() if staff.allowed(current, s)], "bookings": bookings,
+        return {"slots": [{**s, "booking_deadline": core.booking_deadline(s).isoformat()}
+                          for s in state["slots"].values() if staff.allowed(current, s)], "bookings": bookings,
                 "migration": state["migration"] if current["role"] == "owner" else None, "revision": etag,
                 "actor": current, "intake_enabled": os.getenv("GLANZ_LINE_BOOKING_ENABLED", "false").lower() == "true"}
 
