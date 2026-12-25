@@ -250,6 +250,18 @@ def event_blocks(event: dict, instructor: str, start: datetime, end: datetime,
         return False
     if group_menu and matching_group_event(event, group_menu, instructor, start):
         return False
+    # This verified recurring Calendar entry announces the Wednesday salon;
+    # it is neither an attendee reservation nor a studio closure. Exempt only
+    # that series for the exact salon session, retaining all other conflicts
+    # and the marker's block on private lessons/other group menus.
+    salon_series = "7cbiobt34vhr1k7j5i639psh22"
+    series = event.get("recurringEventId") or event.get("id", "").split("_", 1)[0]
+    if (group_menu == "サロン" and instructor == GROUP_INSTRUCTOR
+            and series == salon_series and event.get("summary") == "サロン"
+            and not event_private(event).get("source")
+            and not event_private(event).get("booking_kind")
+            and other_start == start and other_end == end):
+        return False
     return True
 
 

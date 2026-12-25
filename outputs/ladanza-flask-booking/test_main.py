@@ -981,6 +981,61 @@ class BookingApiTests(unittest.TestCase):
                               if s['starts_at'].startswith('2027-01-06')], [('12:00',9), ('19:00',10)])
             self.assertEqual(snapshot, self.events)
 
+    def _wednesday_salon_marker(self, day=6):
+        series = '7cbiobt34vhr1k7j5i639psh22'
+        return {'id': f'{series}_202701{day:02d}T030000Z',
+                'recurringEventId': series, 'summary': 'サロン',
+                'start': {'dateTime': f'2027-01-{day:02d}T12:00:00+09:00'},
+                'end': {'dateTime': f'2027-01-{day:02d}T14:00:00+09:00'}}
+
+    def test_wednesday_salon_marker_allows_booking_without_consuming_capacity(self):
+        for day in (6, 13, 20, 27):
+            marker = self._wednesday_salon_marker(day)
+            self.events[marker['id']] = marker
+        markers = deepcopy(self.events)
+        with self._december_clock():
+            response = self._group_request('サロン', 6, '12:00')
+            self.assertEqual(response.status_code, 201)
+            slots = self.client.get('/api/slots', query_string={'menu': 'サロン', 'days': 62}).get_json()
+            rows = [s for s in slots if s['starts_at'][:10] in
+                    ['2027-01-06', '2027-01-13', '2027-01-20', '2027-01-27']
+                    and s['starts_at'][11:16] == '12:00']
+            self.assertEqual([(s['available'], s['remaining']) for s in rows],
+                             [(True, 9), (True, 10), (True, 10), (True, 10)])
+            for _ in range(9):
+                self.assertEqual(self._group_request('サロン', 6, '12:00').status_code, 201)
+            self.assertEqual(self._group_request('サロン', 6, '12:00').status_code, 409)
+            token = parse_qs(urlparse(response.json['reservation_url']).query)['token'][0]
+            self.assertEqual(self.client.post('/api/reservations/'+token+'/cancel').status_code, 200)
+            rows = main.admin_availability(main.date(2027, 1, 6), self.saved_settings,
+                                           list(self.events.values()), main.datetime.now())
+            salon = next(r for r in rows if r['resource'] == 'サロン')
+            self.assertEqual(salon['slots'][0], {'start': '12:00', 'end': '14:00', 'remaining': 1})
+        self.assertEqual(markers, {key: self.events[key] for key in markers})
+
+    def test_salon_marker_exemption_preserves_unrelated_conflicts(self):
+        marker = self._wednesday_salon_marker()
+        start, end = main.event_window(marker)
+        for instructor, menu in [('大村 友恵', None), (main.GROUP_INSTRUCTOR, 'チャーター 30分')]:
+            self.assertTrue(main.event_blocks(marker, instructor, start, end, menu))
+        for change in [
+            {'summary': 'サロン休止'},
+            {'recurringEventId': 'another-series'},
+            {'extendedProperties': {'private': {'source': 'ladanza-booking'}}},
+            {'end': {'dateTime': '2027-01-06T14:30:00+09:00'}},
+        ]:
+            self.assertTrue(main.event_blocks({**marker, **change}, main.GROUP_INSTRUCTOR,
+                                             start, end, 'サロン'))
+        self.events[marker['id']] = marker
+        self.events['rental'] = {'id': 'rental', 'summary': '別の予定',
+            'start': {'dateTime': '2027-01-06T13:30:00+09:00'},
+            'end': {'dateTime': '2027-01-06T16:00:00+09:00'}}
+        with self._december_clock():
+            self.assertEqual(self._group_request('サロン', 6, '12:00').status_code, 409)
+            slots = self.client.get('/api/slots', query_string={'menu': 'サロン', 'days': 62}).get_json()
+            salon = next(s for s in slots if s['starts_at'] == start.isoformat())
+            self.assertFalse(salon['available'])
+
     def test_holiday_is_closed_across_all_menus_with_overrides(self):
         with self._december_clock():
             for i in range(7):
