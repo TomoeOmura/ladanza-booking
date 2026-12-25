@@ -68,14 +68,18 @@ def occupied(state, sid):
     return sum(b.get("party_size", 1) for b in roster(state, sid))
 
 
-def bookable(slot, at):
+def booking_deadline(slot):
     start = moment(slot["starts_at"])
     deadline = start
     if slot["instructor"] == "大村 友恵":
         deadline = start - timedelta(hours=5)
     elif slot["instructor"] == "別當 純也":
         deadline = (start - timedelta(days=1)).replace(hour=22, minute=0)
-    return slot["enabled"] and at < deadline
+    return deadline
+
+
+def bookable(slot, at):
+    return slot["enabled"] and at < booking_deadline(slot)
 
 
 def cancellable(slot, at):
@@ -215,3 +219,4 @@ def save_slots(store, payloads, *, authorize=None):
             state["slots"][slot["id"]] = slot
         return slots
     return transact(store, update)
+

@@ -63,6 +63,22 @@ class StaffTests(unittest.TestCase):
         self.assertNotIn('password_hash', result.get_data(as_text=True))
         self.assertEqual(self.client.post('/glanz/api/admin/login', json={'username': 'staff-one', 'password': 'bad'}).status_code, 401)
 
+    def test_management_deadlines_match_booking_rules_without_changing_stored_slots(self):
+        for teacher, expected in [('大村 友恵', '2027-01-04T11:00:00+09:00'),
+                                  ('別當 純也', '2027-01-03T22:00:00+09:00'),
+                                  ('村松 樹', '2027-01-04T16:00:00+09:00')]:
+            slot = core.validated_slot({'menu': core.PRIVATE, 'instructor': teacher,
+                                        'starts_at': '2027-01-04T16:00:00+09:00'})
+            self.store.state['slots'][slot['id']] = slot
+            self.assertEqual(core.booking_deadline(slot).isoformat(), expected)
+            self.assertFalse(core.bookable(slot, core.moment(expected)))
+        before = deepcopy(self.store.state)
+        result = self.client.get('/glanz/api/admin/state', headers=self.owner_headers)
+        self.assertEqual(result.status_code, 200)
+        for slot in result.json['slots']:
+            self.assertEqual(slot['booking_deadline'], core.booking_deadline(slot).isoformat())
+        self.assertEqual(self.store.state, before)
+
     def test_login_throttled_and_invalid_sessions_rejected(self):
         self.account()
         for _ in range(10):
@@ -296,3 +312,4 @@ class StaffTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
