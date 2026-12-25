@@ -105,6 +105,82 @@ class DeskApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 201, r.get_json())
         return r.get_json()['booking']
 
+    def test_bulk_calendar_preview_history_preserves_bookings_and_stopped_slots(self):
+        day = (datetime.now(main.JST).date() + timedelta(days=70)).isoformat()
+        self.saved_settings['instructor_slots']['大村 尊'] = {str(i): [] for i in range(7)}
+        self.saved_settings['date_overrides']['大村 尊'][day] = ['16:00', '16:30']
+        main._settings_cache = None
+        booking = self.create(self.payload(starts_at=day+'T16:00:00+09:00'))
+        initial = deepcopy(self.events)
+        weekday = str(datetime.fromisoformat(day).weekday())
+        plan = {'instructor': '大村 尊', 'from': day, 'to': day, 'excluded_dates': [],
+                'weekdays': {weekday: [{'time': '16:00', 'capacity': 1}, {'time': '17:00', 'capacity': 1}]}}
+        before = deepcopy(self.saved_settings)
+        preview = self.client.post('/api/admin/bulk-lessons/preview', headers=self.owner, json=plan)
+        self.assertEqual(preview.status_code, 200, preview.json)
+        self.assertEqual((preview.json['created'], preview.json['existing']), (1, 1))
+        self.assertEqual(self.saved_settings, before)
+        saved = self.client.post('/api/admin/bulk-lessons', headers=self.owner, json={**plan, 'revision': preview.json['revision']})
+        self.assertEqual(saved.status_code, 200, saved.json)
+        self.assertEqual(self.events, initial)
+        history = self.client.get('/api/admin/bulk-lessons/history', headers=self.owner).json['history']
+        self.assertEqual(history[0]['configuration'], {**plan, 'weekdays': {str(i): plan['weekdays'].get(str(i), []) for i in range(7)}})
+        self.assertIn('17:00', main.schedule_labels(datetime.fromisoformat(day).date(), main.get_settings(), '大村 尊'))
+        stale = self.client.post('/api/admin/bulk-lessons', headers=self.owner, json={**plan, 'revision': preview.json['revision']})
+        self.assertEqual(stale.status_code, 409)
+        state = self.client.get('/api/admin/desk?from='+day+'&to='+day, headers=self.owner).json
+        stopped = self.client.post('/api/admin/desk/slots', headers=self.owner, json={'revision': state['settings_revision'], 'slots': [{'resource':'大村 尊','starts_at':day+'T17:00:00+09:00','duration':30,'capacity':1,'enabled':False}]})
+        self.assertEqual(stopped.status_code, 200, stopped.json)
+        review = self.client.post('/api/admin/bulk-lessons/preview', headers=self.owner, json=plan).json
+        self.assertEqual((review['created'], review['existing']), (0, 2))
+        repeated = self.client.post('/api/admin/bulk-lessons', headers=self.owner, json={**plan, 'revision': review['revision']})
+        self.assertEqual(repeated.status_code, 200)
+        self.assertNotIn('17:00', main.schedule_labels(datetime.fromisoformat(day).date(), main.get_settings(), '大村 尊'))
+        self.assertEqual(self.events, initial)
+        self.assertEqual(self.client.post('/api/admin/bulk-lessons/preview', json=plan).status_code, 401)
+        self.assertEqual(self.client.post('/api/admin/bulk-lessons/preview', headers=self.owner, json={**plan,'instructor':'村松 樹'}).status_code, 400)
+
+    def test_slot_group_duration_capacity_and_toggle_share_booking_rules(self):
+        day = (datetime.now(main.JST).date() + timedelta(days=10)).isoformat()
+        # Avoid special published and year-end dates for a new standalone salon.
+        while datetime.fromisoformat(day).date() in main.CLOSED_DATES or datetime.fromisoformat(day).date() in main.PUBLISHED['サロン']:
+            day = (datetime.fromisoformat(day).date()+timedelta(days=1)).isoformat()
+        settings = self.client.get('/api/admin/settings',headers=self.owner).json
+        slot={'resource':'サロン','starts_at':day+'T12:30:00+09:00','duration':120,'capacity':12,'enabled':True,'fee':'3,300円','note':'テスト'}
+        added=self.client.post('/api/admin/desk/slots',headers=self.owner,json={'revision':settings['revision'],'slots':[slot]})
+        self.assertEqual(added.status_code,200,added.json)
+        choices=self.client.get('/api/admin/desk/choices?resource=サロン&menu=サロン&date='+day,headers=self.owner).json
+        option=next(r for r in choices['slots'] if r['starts_at']==slot['starts_at'])
+        self.assertEqual((option['duration'],option['remaining']),(120,12))
+        self.assertNotIn('12:30',main.schedule_labels(datetime.fromisoformat(day).date(),main.get_settings(),'大村 友恵'))
+        booking=self.create(self.payload(resource='サロン',menu='サロン',starts_at=slot['starts_at'],party_size=3))
+        events=deepcopy(self.events)
+        too_small=self.client.post('/api/admin/desk/slots',headers=self.owner,json={'revision':added.json['revision'],'slots':[{**slot,'capacity':2}]})
+        self.assertEqual(too_small.status_code,409)
+        stop=self.client.post('/api/admin/desk/slots',headers=self.owner,json={'revision':added.json['revision'],'slots':[{**slot,'enabled':False}]})
+        self.assertEqual(stop.status_code,200,stop.json)
+        state=self.client.get('/api/admin/desk?from='+day+'&to='+day,headers=self.owner).json
+        row=next(r for r in state['rows'] if r['resource']=='サロン' and r['starts_at']==slot['starts_at'])
+        self.assertEqual((row['state'],row['booked'],row['capacity']),('stopped',3,12))
+        self.assertEqual(self.events,events)
+        reopened=self.client.post('/api/admin/desk/slots',headers=self.owner,json={'revision':stop.json['revision'],'slots':[slot]})
+        self.assertEqual(reopened.status_code,200,reopened.json)
+        self.assertEqual(self.events,events)
+        options=self.client.get('/api/admin/desk/choices?resource=サロン&menu=サロン&date='+day,headers=self.owner).json['slots']
+        self.assertEqual(next(s for s in options if s['starts_at']==slot['starts_at'])['remaining'],9)
+
+    def test_bulk_rejects_duplicate_times_excluded_dates_and_preserves_day_off(self):
+        day=(datetime.now(main.JST).date()+timedelta(days=75)).isoformat()
+        weekday=str(datetime.fromisoformat(day).weekday())
+        plan={'instructor':'廣瀬 裕貴','from':day,'to':day,'excluded_dates':[],'weekdays':{weekday:[{'time':'16:00','capacity':1}]}}
+        self.saved_settings['date_overrides']['廣瀬 裕貴'][day]=[]
+        main._settings_cache=None
+        self.assertEqual(self.client.post('/api/admin/bulk-lessons/preview',headers=self.owner,json=plan).status_code,400)
+        del self.saved_settings['date_overrides']['廣瀬 裕貴'][day];main._settings_cache=None
+        for bad in [{**plan,'excluded_dates':['1900-01-01']},{**plan,'weekdays':{weekday:[{'time':'16:00','capacity':1}]*2}},{**plan,'weekdays':{weekday:[{'time':'09:00','capacity':1}]}}]:
+            self.assertEqual(self.client.post('/api/admin/bulk-lessons/preview',headers=self.owner,json=bad).status_code,400)
+
+
     def test_accounts_separate_all_resources_revocation_and_no_hash_leak(self):
         a, headers = self.account()
         self.assertEqual(a['role'], 'reception')

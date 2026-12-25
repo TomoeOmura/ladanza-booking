@@ -13,6 +13,7 @@ from googleapiclient.errors import HttpError
 
 import google_calendar as calendar
 import ladanza_staff as staff
+import ladanza_bulk as bulk
 from booking_guard import serialized
 
 MEMO_MARKER = '\n\n【La Danzaスタッフメモ】\n'
@@ -65,8 +66,8 @@ def table_state(m, args):
         day = first + timedelta(days=offset)
         for resource in m.SCHEDULE_RESOURCES:
             menu, instructor, group = resource_menu(m, settings, resource)
-            duration, capacity = m.session_limits(resource, day, settings['menus'][menu])
             for label in m.schedule_labels(day, settings, resource):
+                duration, capacity = m.session_limits(resource, day, settings['menus'][menu], settings, label)
                 if menu == 'サロン' and day == date(2026, 12, 21) and label not in {'13:00', '19:00'}:
                     continue
                 cursor = datetime.combine(day, m.clock(label), m.JST)
@@ -74,6 +75,9 @@ def table_state(m, args):
                     continue
                 if m.slot_window_enabled(cursor, duration, settings, resource):
                     add(resource, cursor, duration, capacity, True, group)
+            for label, value in settings.get('admin_slots', {}).get(resource, {}).get(day.isoformat(), {}).items():
+                if not value.get('enabled'):
+                    add(resource, datetime.combine(day, m.clock(label), m.JST), value['duration'], value['capacity'], False, group)
     for event in bookings:
         row = booking_summary(m, event)
         cursor, finish = m.event_window(event)
@@ -100,9 +104,11 @@ def table_state(m, args):
         row['calendar_notes'] = [m.daily_event_summary(e)['title'] for e in blocking if m.event_private(e).get('source') != 'ladanza-booking']
         row['blocked'] = bool(blocking)
         row['remaining'] = 0 if row['blocked'] else max(0, row['capacity'] - row['booked'])
-        row['state'] = ('ended' if cursor <= now else 'stopped' if not row['enabled'] else 'full' if row['booked'] >= row['capacity'] else 'blocked' if row['blocked'] else 'available')
+        row['state'] = ('stopped' if not row['enabled'] else 'ended' if cursor <= now else 'full' if row['booked'] >= row['capacity'] else 'blocked' if row['blocked'] else 'available')
+        row['session'] = bulk.entry(settings, row['resource'], cursor.date(), cursor.strftime('%H:%M')) or {}
     return {'from': first.isoformat(), 'to': last.isoformat(), 'rows': sorted(rows.values(), key=lambda r: (r['starts_at'], r['resource'])),
-            'bookings': [booking_summary(m, event) for event in bookings], 'updated_at': now.isoformat()}
+            'bookings': [booking_summary(m, event) for event in bookings], 'updated_at': now.isoformat(),
+            'settings_revision': m.settings_revision(settings)}
 
 
 def reservation(m, event_id):
@@ -126,10 +132,10 @@ def choices(m, args):
     excluded = args.get('exclude', '')
     old = reservation(m, excluded) if excluded else None
     events = [e for e in m.list_calendar_events(m.calendar_for(instructor), start, end) if e.get('id') != excluded]
-    duration, capacity = m.session_limits(resource, day, settings['menus'][menu])
     now = datetime.now(m.JST)
     result = []
     for label in m.schedule_labels(day, settings, resource):
+        duration, capacity = m.session_limits(resource, day, settings['menus'][menu], settings, label)
         if menu == 'サロン' and day == date(2026, 12, 21) and label not in {'13:00', '19:00'}:
             continue
         cursor = datetime.combine(day, m.clock(label), m.JST)
@@ -147,7 +153,7 @@ def choices(m, args):
             if found:
                 found['current'] = True
             else:
-                result.append({'starts_at': old_start.isoformat(), 'duration': int(p.get('duration') or duration), 'current': True, 'remaining': m.booking_people(old)})
+                result.append({'starts_at': old_start.isoformat(), 'duration': int(p.get('duration') or settings['menus'][menu]['duration']), 'current': True, 'remaining': m.booking_people(old)})
     return {'slots': sorted(result, key=lambda r: r['starts_at']), 'group': group}
 
 
@@ -166,7 +172,7 @@ def values(m, payload):
         start = m.parse_start(payload.get('starts_at', ''))
     except (ValueError, TypeError, AttributeError):
         raise staff.StaffError('予約時間を選んでください')
-    duration, capacity = m.session_limits(resource, start.date(), settings['menus'][menu])
+    duration, capacity = m.session_limits(resource, start.date(), settings['menus'][menu], settings, start.strftime('%H:%M'))
     return {'resource': resource, 'menu': menu, 'instructor': instructor, 'group': group, 'name': name, 'memo': memo,
             'party_size': count, 'start': start, 'duration': duration, 'capacity': capacity}, settings
 
@@ -316,6 +322,28 @@ def create_blueprint(m):
     @require
     def available_choices():
         return choices(m, request.args)
+
+    @bp.get('/api/admin/bulk-lessons/history')
+    @require
+    def bulk_history():
+        return {'history': m.get_settings(force=True).get('bulk_history', [])}
+
+    @bp.post('/api/admin/bulk-lessons/preview')
+    @require
+    def bulk_preview():
+        return bulk.bulk_plan(m, request.get_json(silent=True), m.get_settings(force=True))[2]
+
+    @bp.post('/api/admin/bulk-lessons')
+    @serialized
+    @require
+    def bulk_save():
+        return bulk.apply_bulk(m, request.get_json(silent=True))
+
+    @bp.post('/api/admin/desk/slots')
+    @serialized
+    @require
+    def slots_save():
+        return bulk.save_slots(m, request.get_json(silent=True))
 
     @bp.post('/api/admin/desk/bookings')
     @serialized

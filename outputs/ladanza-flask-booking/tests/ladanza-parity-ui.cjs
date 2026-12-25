@@ -1,0 +1,37 @@
+const {JSDOM}=require('jsdom'),fs=require('fs'),assert=require('assert/strict'),vm=require('vm');
+const path=require('path'),root=path.resolve(__dirname,'..');
+const dom=new JSDOM(fs.readFileSync(root+'/admin.html','utf8'),{url:'https://booking.example/admin?demo=1',runScripts:'outside-only'}),w=dom.window;
+const run=s=>new vm.Script(s).runInContext(dom.getInternalVMContext()),q=s=>w.document.querySelector(s),all=s=>[...w.document.querySelectorAll(s)];
+w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};w.HTMLDialogElement.prototype.close=function(){this.open=false;};w.HTMLElement.prototype.scrollIntoView=function(){};
+w.confirm=()=>true;w.fetch=()=>{throw Error('Unexpected network request');};
+const tick=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setTimeout(r,0));};
+const change=(selector,value)=>{q(selector).value=value;q(selector).dispatchEvent(new w.Event('change',{bubbles:true}));};
+for(const name of ['admin-practice.js','admin-settings.js','admin-bookings.js','admin-desk.js','admin-parity.js'])run(fs.readFileSync(root+'/'+name,'utf8'));
+(async()=>{
+ await tick();assert.equal(all('.admin-tabs button').map(n=>n.textContent).join('|'),'予約管理|予約枠|設定・使い方');
+ assert(!q('#app').classList.contains('hidden'));assert.match(q('#desk-table').textContent,/予約日/);
+ q('#availabilityTab').click();await tick();assert.equal(q('#availabilityTab').getAttribute('aria-pressed'),'true');assert(!q('#desk-slot-actions').classList.contains('hidden'));assert(q('#desk-add').classList.contains('hidden'));
+ q('#new-lesson-days').click();await tick();assert(q('#lesson-days-dialog').open);
+ q('#bulk-next-month').click();q('#bulk-add-excluded').click();const month=q('#bulk-from').value.slice(0,7);q('#bulk-excluded input').value=month+'-02';
+ for(const panel of all('.bulk-weekday'))panel.querySelector('.bulk-add-slot').click();
+ assert.equal(all('.bulk-slot-row').length,7);q('#lesson-days-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await tick();
+ assert.equal(q('#lesson-days-review').hidden,false);assert(q('.bulk-review-calendar'));assert(q('.bulk-review-excluded'));assert.match(q('#lesson-review-summary').textContent,/新規/);
+ const before=JSON.stringify(await (await w.fetch('/api/admin/settings')).json());
+ const withSlots=all('.bulk-review-date').find(n=>n.querySelector('.bulk-review-count'));withSlots.click();assert.match(q('#lesson-review-list').textContent,/10:00/);
+ q('#lesson-back').click();assert(!q('#lesson-days-edit').hidden);assert.equal(all('.bulk-slot-row').length,7);
+ assert.equal(JSON.stringify(await (await w.fetch('/api/admin/settings')).json()),before,'preview is read only');
+ q('#lesson-days-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await tick();
+ q('#lesson-days-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await tick();
+ assert(!q('#lesson-days-dialog').open);assert.match(q('#desk-table').textContent,/10:00/);assert.equal(q('#availabilityTab').getAttribute('aria-pressed'),'true');
+ q('#new-lesson-days').click();await tick();assert(q('#bulk-history').options.length>1);q('#bulk-history').selectedIndex=1;q('#bulk-history').dispatchEvent(new w.Event('change'));q('#bulk-load-history').click();assert.equal(all('.bulk-slot-row').length,7);q('[data-parity-close="lesson-days-dialog"]').click();
+ q('#new-slots').click();assert(q('#slot-dialog').open);change('#resource','大村 友恵');q('#from').value=q('#to').value=month+'-10';q('#slot-start').value='16:00';q('#slot-end').value='17:00';q('#slot-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await tick();assert(!q('#slot-dialog').open,q('#slot-error').textContent);
+ let data=await (await w.fetch('/api/admin/desk?from='+month+'-10&to='+month+'-10')).json();const target=data.rows.find(r=>r.resource==='大村 友恵'&&r.starts_at.slice(11,16)==='16:00');assert(target);
+ run('deskData='+JSON.stringify(data));w.openDeskDetail(target);assert(q('#desk-detail').open);const stop=all('#desk-detail button').find(n=>n.textContent==='受付を止める');assert(stop);stop.click();await tick();
+ data=await (await w.fetch('/api/admin/desk?from='+month+'-10&to='+month+'-10')).json();const stopped=data.rows.find(r=>r.id===target.id);assert.equal(stopped.state,'stopped');
+ run('deskData='+JSON.stringify(data));w.openDeskDetail(stopped);all('#desk-detail button').find(n=>n.textContent==='受付を再開').click();await tick();
+ q('#managementTab').click();await tick();q('#desk-add').click();await tick();assert(q('#desk-editor').open);assert.equal(q('#desk-edit-resource').options.length,7);q('[data-desk-close="desk-editor"]').click();
+ q('#staffTab').click();await tick();assert(!q('#staffOverview').classList.contains('hidden'));assert.match(q('#staffOverview').textContent,/代理予約/);assert(q('#staff-confirm-password'));
+ assert.equal(all('#staff-list img').length,0);
+ for(const width of [320,375,390,430,768,1280]){w.innerWidth=width;assert(q('.bulk-week-tabs'));assert(q('.desk-table-scroll'));}
+ console.log('PASS: three-tab navigation, list, bulk weekday entry/exclusions/read-only calendar preview/save/history, individual slot entry, stop/reopen, booking editor, staff guide, no external requests');w.close();
+})().catch(e=>{console.error(e);w.close();process.exitCode=1;});
