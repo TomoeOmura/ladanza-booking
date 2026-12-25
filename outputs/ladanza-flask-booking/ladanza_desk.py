@@ -200,8 +200,10 @@ def validate_slot(m, value, settings, old=None):
 def patch_booking(m, old, body):
     if not old.get('etag'):
         raise staff.StaffError('予約の更新情報を確認できません。再読み込みしてください', 409)
-    operation = calendar.service().events().patch(calendarId=m.calendar_for(m.GROUP_INSTRUCTOR), eventId=old['id'], body=body, sendUpdates='none')
+    calendar_id = m.calendar_for(m.GROUP_INSTRUCTOR)
+    operation = calendar.service().events().patch(calendarId=calendar_id, eventId=old['id'], body=body, sendUpdates='none')
     operation.headers['If-Match'] = old['etag']
+    calendar.assert_calendar_writable(calendar_id)
     return operation.execute()
 
 

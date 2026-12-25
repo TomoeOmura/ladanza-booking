@@ -79,6 +79,7 @@ class AccountStore:
         if etag:
             operation.headers['If-Match'] = etag
         try:
+            calendar.assert_calendar_writable(options['calendarId'])
             saved = operation.execute()
         except HttpError as exc:
             if exc.resp.status in (409, 412):
