@@ -229,3 +229,15 @@ LINE Official Account Managerではリッチメニューのテキスト「予約
 `GOOGLE_CALENDAR_ID` は移動元を維持してください。そこにある透明の接続設定レコードの非公開拡張プロパティが移動先を指定します。このレコード自体の表示権限は移動元の既存ACLを継承し、個人情報・資格情報は含みません。移動元が `writerWithoutPrivateAccess` 権限でも動作し、共有権限を追加変更する必要はありません。移行後にフラグを外したり旧版へ戻したりすると旧カレンダーを参照してしまうため、単純な設定・コードの巻き戻しはしないでください。移行コマンドの再実行は同一の移動先に限り可能です。途中で人が変更した予定、内容を検証できない削除済みコピー、同じIDの別予定があれば自動で上書きせず停止します。`source_retained` がある場合は手動変更を確認してから整理してください。
 
 検証は `python -m pytest -q`。移行・再実行・通信断・競合更新、LINEの予約一覧とキャンセル、設定保持、手入力の休業予定、接続レコード欠落時の停止を合成データで確認します。
+
+
+## La Danza staff desk parity (2026-12-25)
+
+`/admin` now uses the same Reservation / Slots / Settings navigation and bulk weekday editor as the Glanz desk. The Calendar-backed La Danza staff accounts and booking records remain separate from Glanz. The burgundy theme and La Danza menus remain intact.
+
+- Staff can preview monthly bulk entries on a calendar, exclude dates, and load the last ten weekday patterns per instructor. Preview does not write. Saving requires the settings revision shown in the preview. Existing reservations, stopped slots, date-level closures, and published salon/charter conflicts are preserved.
+- Individual slots can be added or stopped/reopened in the slot details. Group slots keep per-slot duration/capacity/fee/note in the existing Calendar settings record; public availability, LINE booking, and staff booking read the same settings. Stopping a slot leaves existing customer events untouched.
+- Advanced recurring schedules and the existing reservation calendar are available under Settings. The new-password confirmation matches Glanz.
+- `/admin?demo=1` runs the complete flow locally in the page without sending reservations or settings to external services.
+
+Validation: `python -m pytest test_ladanza_staff.py test_main.py test_ladanza_reservation_cards.py test_line_booking.py test_google_calendar.py test_calendar_transfer.py -q`; `NODE_PATH=... node tests/ladanza-parity-ui.cjs`; existing `tests/admin-ui.cjs`. Production validation must use the practice page for writes.

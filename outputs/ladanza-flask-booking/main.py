@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 from flask import Flask, g, jsonify, request, send_from_directory
 import sys
 import ladanza_staff
+import ladanza_bulk
 from booking_guard import serialized
 
 from line_notification import send_line_admin_notification
@@ -327,18 +328,25 @@ def schedule_labels(target: date, settings: dict, resource: str) -> list[str]:
     if target in CLOSED_DATES:
         return []
     labels = resource_labels(target, settings, resource)
-    if resource not in PRIVATE_INSTRUCTORS or (target.year, target.month) != JANUARY:
+    overrides = settings.get('admin_slots', {}).get(resource, {}).get(target.isoformat(), {})
+    if ladanza_bulk.calendar_allowed(sys.modules[__name__], resource, target):
+        labels = sorted((set(labels) | {t for t, v in overrides.items() if v.get('enabled')})
+                        - {t for t, v in overrides.items() if not v.get('enabled')})
+    if resource not in PRIVATE_INSTRUCTORS:
         return labels
     # Remove occupied half-hours even if nobody has registered for a session yet.
     # slot_window_enabled also checks every part of a 60-minute lesson.
     blocked = set()
     for name in ("サロン", "チャーター"):
-        row = PUBLISHED[name].get(target)
-        if not row:
-            continue
-        for label in resource_labels(target, settings, name):
+        row = PUBLISHED[name].get(target) if (target.year, target.month) == JANUARY else None
+        custom = settings.get('admin_slots', {}).get(name, {}).get(target.isoformat(), {})
+        for label in schedule_labels(target, settings, name):
+            explicit = custom.get(label)
+            if not row and not explicit:
+                continue
+            duration = explicit['duration'] if explicit else row[1]
             start = datetime.combine(target, clock(label), JST)
-            for offset in range(0, row[1], 30):
+            for offset in range(0, duration, 30):
                 blocked.add((start + timedelta(minutes=offset)).strftime("%H:%M"))
     return [label for label in labels if label not in blocked]
 
@@ -369,6 +377,9 @@ def resource_labels(target: date, settings: dict, resource: str) -> list[str]:
 
 
 def slot_window_enabled(start: datetime, duration: int, settings: dict, instructor: str) -> bool:
+    explicit = ladanza_bulk.entry(settings, instructor, start.date(), start.strftime('%H:%M'))
+    if explicit and instructor not in PRIVATE_INSTRUCTORS:
+        return bool(explicit.get('enabled')) and start.strftime('%H:%M') in schedule_labels(start.date(), settings, instructor)
     # 2026-11-30: close only the daytime salon (13:00–15:00).
     if (instructor == "サロン" and start.date() == date(2026, 11, 30)
             and overlaps(start, start + timedelta(minutes=duration),
@@ -387,8 +398,11 @@ def slot_window_enabled(start: datetime, duration: int, settings: dict, instruct
     return True
 
 
-def session_limits(resource: str, day: date, menu: dict) -> tuple[int, int]:
+def session_limits(resource: str, day: date, menu: dict, settings=None, label=None) -> tuple[int, int]:
     """Use the same duration and seat limit for display, booking and admin."""
+    explicit = ladanza_bulk.entry(settings or {}, resource, day, label) if label else None
+    if explicit and resource not in PRIVATE_INSTRUCTORS:
+        return explicit['duration'], explicit['capacity']
     row = PUBLISHED.get(resource, {}).get(day)
     if row:
         return row[1], row[2]
@@ -492,6 +506,8 @@ def admin_manifest():
 @app.get("/admin-desk.css")
 @app.get("/admin-ladanza-theme.css")
 @app.get("/admin-practice.js")
+@app.get("/admin-parity.js")
+@app.get("/admin-parity.css")
 @app.get("/staff-start.js")
 def admin_desk_asset():
     return send_from_directory(BASE, request.path.rsplit("/", 1)[-1])
@@ -596,8 +612,8 @@ def slot_response(args):
         target = now.date() + timedelta(days=offset)
         closing = datetime.combine(target, closing_time, JST)
         labels = schedule_labels(target, settings, schedule)
-        duration, capacity = session_limits(schedule, target, menu)
         for label in labels:
+            duration, capacity = session_limits(schedule, target, menu, settings, label)
             if menu_name == "サロン" and target == date(2026, 12, 21) and label not in {"13:00", "19:00"}:
                 continue
             cursor = datetime.combine(target, clock(label), JST)
@@ -609,6 +625,9 @@ def slot_response(args):
             booked = sum(booking_people(event) for event in matching) if is_group else (1 if blocked else 0)
             available = cursor > now and not blocked and booked < capacity
             details = session_details(schedule, target, label)
+            explicit = ladanza_bulk.entry(settings, schedule, target, label)
+            if explicit and schedule not in PRIVATE_INSTRUCTORS:
+                details = {**(details or {}), 'fee': explicit.get('fee', ''), 'note': explicit.get('note', '')}
             result.append({"id": slot_id, "instructor": instructor, "starts_at": cursor.isoformat(),
                            "duration_minutes": duration, "capacity": capacity,
                            "booked": booked, "remaining": max(capacity - booked, 0),
@@ -667,7 +686,7 @@ def register_booking(payload, *, line_identity=None):
         start = parse_start(payload["starts_at"])
     except (TypeError, ValueError):
         return jsonify({"detail": "日時が正しくありません"}), 400
-    duration, capacity = session_limits(schedule, start.date(), menu)
+    duration, capacity = session_limits(schedule, start.date(), menu, settings, start.strftime('%H:%M'))
     if start.date() in CLOSED_DATES:
         return jsonify({"detail": "12月28日〜1月3日は年末年始のお休みです。別の日をお選びください。"}), 400
     if payload["menu"] == "サロン" and start.date() == date(2026, 12, 21) and start.strftime("%H:%M") not in {"13:00", "19:00"}:
@@ -836,9 +855,9 @@ def admin_availability(target: date, settings: dict, events: list[dict], now: da
         instructor = GROUP_INSTRUCTOR if group_menu else resource
         menu = settings["menus"][group_menu or "個人レッスン 30分"]
         labels = schedule_labels(target, settings, resource)
-        duration, capacity = session_limits(resource, target, menu)
         free = []
         for label in labels:
+            duration, capacity = session_limits(resource, target, menu, settings, label)
             if group_menu == "サロン" and target == date(2026, 12, 21) and label not in {"13:00", "19:00"}:
                 continue
             start = datetime.combine(target, clock(label), JST)
@@ -995,7 +1014,17 @@ def admin_settings_put():
     clean = {"open_time": "10:00", "close_time": "22:00", "slot_interval": 30,
              "closed_weekdays": closed, "weekly_slots": legacy_weekly,
              "instructor_slots": clean_instructors, "date_overrides": clean_overrides,
-             "menus": clean_menus, "recurrence_rules": clean_rules}
+             "menus": clean_menus, "recurrence_rules": clean_rules,
+             "admin_slots": current_settings.get('admin_slots', {}),
+             "bulk_history": current_settings.get('bulk_history', [])}
+    # An explicit edit of a date replaces its slot overrides, while unrelated
+    # dates and the bulk-entry history survive older admin pages saving settings.
+    for resource in SCHEDULE_RESOURCES:
+        before = current_settings.get('date_overrides', {}).get(resource, {})
+        after = clean_overrides.get(resource, {})
+        for day in set(before) | set(after):
+            if before.get(day) != after.get(day):
+                clean['admin_slots'].get(resource, {}).pop(day, None)
     try:
         set_settings(clean)
     except Exception:

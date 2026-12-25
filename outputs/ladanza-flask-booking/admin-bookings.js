@@ -10,10 +10,15 @@ let monthOverview=null,monthRequestNumber=0,calendarMonth='';
 function switchAdminView(view){
  if(view!=='settings'&&!commitVisible())return;
  for(const [name,panel,tab] of [['management','deskOverview','managementTab'],['bookings','bookingOverview','bookingsTab'],['settings','scheduleEditor','scheduleTab'],['staff','staffOverview','staffTab']]){
-  $('#'+panel)?.classList.toggle('hidden',view!==name);$('#'+tab)?.setAttribute('aria-pressed',String(view===name));
+  $('#'+panel)?.classList.toggle('hidden',view!==name&&!(name==='management'&&view==='availability'));$('#'+tab)?.setAttribute('aria-pressed',String(view===name));
  }
+ $('#availabilityTab')?.setAttribute('aria-pressed',String(view==='availability'));
+ $('#staffTab')?.setAttribute('aria-pressed',String(['staff','bookings','settings'].includes(view)));
+ $('#desk-add')?.classList.toggle('hidden',view==='availability');
+ $('#desk-slot-actions')?.classList.toggle('hidden',view!=='availability');
+ if($('#desk-list-title'))$('#desk-list-title').textContent=view==='availability'?'予約枠と空き状況':'予約管理';
  if(view==='bookings'){$('#unsavedNotice').classList.toggle('hidden',!changes().length);loadDailyBookings();loadMonthBookings();}
- if(view==='management'&&typeof loadDesk==='function')loadDesk();
+ if(['management','availability'].includes(view)&&typeof loadDesk==='function')loadDesk();
  if(view==='staff'&&typeof loadStaff==='function')loadStaff();
 }
 function initializeDailyOverview(){
