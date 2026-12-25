@@ -170,16 +170,19 @@ class BookingCards:
         self.booking_provider = booking_provider
         self.lookup_provider = lookup_provider
 
-    def menus(self):
+    def menus(self, *, lessons_only=False):
         menus = self.settings_provider()["menus"]
         actions = []
         if any(name in menus for key, name in MENU_IDS.items() if key not in GROUP_IDS):
             actions.extend(action(name + "先生", "teacher", i=key)
                            for key, name in TEACHER_IDS.items() if key != "studio")
-        actions.extend(action(LABELS.get(key, name), "menu", m=key)
-                       for key, name in MENU_IDS.items() if key in GROUP_IDS and name in menus)
+        if not lessons_only:
+            actions.extend(action(LABELS.get(key, name), "menu", m=key)
+                           for key, name in MENU_IDS.items() if key in GROUP_IDS and name in menus)
         if not actions:
             raise AvailabilityError("no configured menus")
+        if lessons_only:
+            return flex("先生を選ぶ", [card("先生を選ぶ", "ご希望の先生をお選びください。", actions)])
         return flex("ご予約先を選ぶ", [card("ご予約先を選ぶ", "ご希望の先生、またはサロンをお選びください。", actions)])
 
     def teacher_menus(self, teacher):
@@ -202,7 +205,7 @@ class BookingCards:
         days = sorted({slot["starts_at"][:10] for slot in self.available(menu, teacher)})
         label = LABELS.get(menu, MENU_IDS[menu]) + "\n" + TEACHER_IDS[teacher]
         back = (action("先生・メニューを選び直す", "start") if menu in GROUP_IDS
-                else action("レッスン内容を選び直す", "teacher", i=teacher))
+                else action("先生を選び直す", "lessons"))
         if not days:
             return flex("空き日程", [card("現在、空き日程がありません", label, [action("空き状況を再確認", "dates", m=menu, i=teacher)], footer=back)])
         bubbles = []
@@ -293,6 +296,8 @@ class BookingCards:
             return self.lookup_provider(user_id, selection)
         if step == "start":
             return self.menus()
+        if step == "lessons":
+            return self.menus(lessons_only=True)
         if step == "teacher":
             return self.teacher_menus(selection.get("i"))
         menu = selection.get("m")
@@ -332,7 +337,11 @@ def event_selection(event):
                 return {"a": "claim", "t": claim[1]}
         if message.get("type") == "text" and message.get("text", "").strip() in {"予約確認", "[予約を確認]", "［予約を確認］"}:
             return {"a": "mine"}
-        if message.get("type") == "text" and message.get("text", "").strip() in {"レッスン予約", "予約", "予約する", "[予約を希望]", "［予約を希望］"}:
+        if message.get("type") == "text" and message.get("text", "").strip() in {"レッスン予約", "[レッスン予約]", "［レッスン予約］"}:
+            return {"a": "lessons"}
+        if message.get("type") == "text" and message.get("text", "").strip() in {"サロン予約", "[サロン予約]", "［サロン予約］"}:
+            return {"a": "menu", "m": "salon"}
+        if message.get("type") == "text" and message.get("text", "").strip() in {"予約", "予約する", "[予約を希望]", "［予約を希望］"}:
             return {"a": "start"}
     elif event.get("type") == "postback":
         value = event.get("postback", {}).get("data", "")
