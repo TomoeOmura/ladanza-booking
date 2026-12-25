@@ -3,7 +3,7 @@ const base=new URL('../glanz_booking/',`file://${__filename}`),read=name=>fs.rea
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));};
 (async()=>{
  let network=0,confirmResult=true;
- const dom=new JSDOM(read('admin.html'),{url:'https://booking.test/glanz/admin?demo=1',runScripts:'dangerously',beforeParse(w){w.structuredClone=structuredClone;w.confirm=()=>confirmResult;w.fetch=async()=>{network++;throw Error('Practice must not call live services');};}});
+ const dom=new JSDOM(read('admin.html'),{url:'https://booking.test/glanz/admin?demo=1',runScripts:'dangerously',beforeParse(w){w.HTMLElement.prototype.scrollIntoView=function(){};w.structuredClone=structuredClone;w.confirm=()=>confirmResult;w.fetch=async()=>{network++;throw Error('Practice must not call live services');};}});
  const w=dom.window,d=w.document,q=s=>d.querySelector(s),change=(s,value)=>{q(s).value=value;q(s).dispatchEvent(new w.Event('change'));};
  w.eval(read('staff-demo.js'));w.eval(read('admin.js'));await settle();
  const original=await w.glanzDemo.request('/api/admin/state');
@@ -23,7 +23,18 @@ const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmedia
  q('#bulk-add-excluded').click();change('#bulk-excluded input','2099-01-12'); // Monday
  q('#lesson-preview').click();await settle();assert(!q('#lesson-days-review').hidden);
  const review=q('#lesson-review-summary').textContent;assert(review.includes('12日・18枠（新規 18枠、登録済み 0枠）'));
- assert(q('#lesson-review-list').textContent.includes('10:30 ／ 11:00 ／ 15:30'));assert(!q('#lesson-review-list').textContent.includes('1/12'));
+ assert.equal(q('.bulk-review-calendar caption').textContent,'2099年1月');
+ assert.deepEqual([...d.querySelectorAll('.bulk-review-calendar th')].map(n=>n.textContent),[...'日月火水木金土']);
+ assert.equal(d.querySelectorAll('[data-review-date]').length,31);assert.equal(q('[data-review-date="2099-01-01"]').parentElement.cellIndex,4);
+ assert.equal([...d.querySelectorAll('.bulk-review-count')].reduce((sum,n)=>sum+parseInt(n.textContent),0),18);
+ assert.equal(d.activeElement.id,'lesson-review-heading');assert.equal(q('#lesson-review-list').children.length,0);
+ q('[data-review-date="2099-01-05"]').click();
+ assert.deepEqual([...d.querySelectorAll('#lesson-review-list strong')].map(n=>n.textContent),['10:30','11:00','15:30']);
+ assert.equal(q('[data-review-date="2099-01-05"]').getAttribute('aria-pressed'),'true');assert(q('#lesson-review-day-summary').textContent.includes('新規 3枠'));
+ q('[data-review-date="2099-01-12"]').click();assert(q('#lesson-review-day-summary').textContent.includes('除外日'));assert.equal(q('#lesson-review-list').children.length,0);
+ assert.equal(q('[data-review-date="2099-01-05"]').getAttribute('aria-pressed'),'false');assert.equal(q('[data-review-date="2099-01-12"] .bulk-review-excluded').textContent,'除外');
+ q('#lesson-calendar-back').click();assert.equal(d.activeElement.dataset.reviewDate,'2099-01-12');
+ q('[data-review-date="2099-01-02"]').click();assert(q('#lesson-review-day-summary').textContent.includes('枠はありません'));
  assert.equal((await w.glanzDemo.request('/api/admin/state')).slots.length,original.slots.length);
  q('#lesson-back').click();assert(!q('#lesson-days-edit').hidden);
  add(0,'10:30');q('#lesson-preview').click();await settle();assert(q('#lesson-error').textContent.includes('重複'));assert(q('#lesson-days-review').hidden);
@@ -42,6 +53,16 @@ const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmedia
  change('#lesson-teacher','廣瀬 裕貴');change('#bulk-history',historyId);confirmResult=false;add(1,'13:00');q('#bulk-load-history').click();assert.equal(d.querySelectorAll('#bulk-weekday-1 select').length,1);confirmResult=true;q('#bulk-load-history').click();assert.equal(d.querySelectorAll('#bulk-weekday-1 select').length,0);
  change('#bulk-from','2099-01-01');change('#bulk-to','2099-01-31');change('#bulk-excluded input','2099-01-12');q('#lesson-preview').click();await settle();assert(q('#lesson-review-summary').textContent.includes('新規 0枠、登録済み 18枠'));q('#lesson-save').click();await settle();assert(q('#status').textContent.includes('新規 0枠'));assert.equal((await w.glanzDemo.request('/api/admin/state')).slots.length,saved.slots.length);
  assert.equal((await w.glanzDemo.request('/api/admin/bulk-lessons/history')).history.length,1);
+ q('#new-lesson-days').click();await settle();for(let weekday=0;weekday<7;weekday++)add(weekday,'10:00');
+ change('#bulk-from','2099-01-30');change('#bulk-to','2099-02-02');q('#lesson-preview').click();await settle();
+ assert.deepEqual([...d.querySelectorAll('.bulk-review-calendar')].map(n=>n.dataset.month),['2099-01','2099-02']);
+ assert(q('[data-review-date="2099-01-29"]').disabled);assert(q('[data-review-date="2099-02-03"]').disabled);assert(!q('[data-review-date="2099-02-02"]').disabled);assert(q('#lesson-review-summary').textContent.includes('4日・4枠'));
+ q('[data-review-date="2099-02-01"]').click();assert.equal(q('#lesson-review-list strong').textContent,'10:00');
+ q('#lesson-back').click();change('#bulk-from','2099-12-31');change('#bulk-to','2100-01-02');q('#lesson-preview').click();await settle();
+ assert.deepEqual([...d.querySelectorAll('.bulk-review-calendar')].map(n=>n.dataset.month),['2099-12','2100-01']);assert(q('#lesson-review-summary').textContent.includes('3日・3枠'));
+ q('#lesson-back').click();change('#bulk-from','2104-02-01');change('#bulk-to','2104-02-29');q('#lesson-preview').click();await settle();assert.equal(d.querySelectorAll('[data-review-date]').length,29);assert(q('[data-review-date="2104-02-29"]'));
+ q('#lesson-back').click();change('#bulk-from','2100-02-01');change('#bulk-to','2100-02-28');q('#lesson-preview').click();await settle();assert.equal(d.querySelectorAll('[data-review-date]').length,28);
+ assert.equal((await w.glanzDemo.request('/api/admin/state')).slots.length,saved.slots.length);
  assert.equal(network,0);dom.window.close();
- console.log('Weekly lesson bulk UI: period shortcuts, seven weekdays, disjoint times, exclusions, review, validation, add-only saving, history reuse and isolated practice passed');
+ console.log('Weekly lesson bulk UI: period shortcuts, seven weekdays, disjoint times, exclusions, monthly calendar counts, day details, year boundaries, leap dates, review, validation, add-only saving, history reuse and isolated practice passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

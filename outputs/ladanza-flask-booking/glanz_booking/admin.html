@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ja">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#205b49"><title>グランツ｜予約管理</title><link rel="stylesheet" href="./admin.css?v=20261225-week2"><script src="./staff-demo.js?v=20261225-week2" defer></script><script src="./admin.js?v=20261225-week2" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#205b49"><title>グランツ｜予約管理</title><link rel="stylesheet" href="./admin.css?v=20261225-review1"><script src="./staff-demo.js?v=20261225-review1" defer></script><script src="./admin.js?v=20261225-review1" defer></script></head>
 <body><main>
 <header class="page-header"><div><p class="eyebrow">DANCE LAB. GLÄNZ</p><h1>予約管理</h1><p class="subtle" id="who">スタッフ用の管理画面</p></div><button id="logout" class="quiet" hidden>ログアウト</button></header>
 <p id="status" role="status" aria-live="polite">ログインしてください。</p><p class="subtle" id="practice-link"><a href="./practice" target="_blank" rel="noopener">架空の予約で操作を練習する</a></p>
@@ -38,7 +38,23 @@
 <p class="subtle">追加登録です。登録済みの枠・受付停止の設定・お客様の予約は変更しません。除外日に指定した日の既存枠も残ります。</p>
 <div class="dialog-footer"><button type="button" class="quiet" data-close="lesson-days-dialog">戻る</button><button type="submit" id="lesson-preview">登録内容を確認</button></div>
 </div>
-<div id="lesson-days-review" hidden><h3>登録内容の確認</h3><p id="lesson-review-summary" class="lesson-summary"></p><ul id="lesson-review-list" class="lesson-review-list"></ul><p class="subtle">登録済みの枠とお客様の予約はそのまま残ります。曜日の設定は履歴に保存されます。</p><div class="dialog-footer"><button type="button" id="lesson-back" class="quiet">設定を直す</button><button type="submit" id="lesson-save">この内容で一括登録</button></div></div>
+<div id="lesson-days-review" hidden>
+<h3 id="lesson-review-heading" tabindex="-1">登録内容の確認</h3>
+<p class="subtle review-intro">以下の内容で一括登録します。先生・日付・時間をご確認ください。</p>
+<p id="lesson-review-summary" class="lesson-summary"></p>
+<p id="lesson-calendar-help" class="subtle">日付を押すと、その日の時間を確認できます。枠数には登録済みの枠も含みます。</p>
+<div class="bulk-review-layout">
+<div id="lesson-review-calendars" class="bulk-review-calendars" aria-label="登録する予約枠のカレンダー" aria-describedby="lesson-calendar-help"></div>
+<section id="lesson-review-detail" class="bulk-review-detail" aria-labelledby="lesson-review-day" aria-live="polite">
+<h4 id="lesson-review-day" tabindex="-1">日付を選んでください</h4>
+<p id="lesson-review-day-summary" class="subtle">カレンダーの日付を押すと、予約枠の時間を表示します。</p>
+<ul id="lesson-review-list" class="bulk-review-times"></ul>
+<button type="button" id="lesson-calendar-back" class="quiet" hidden>カレンダーに戻る</button>
+</section>
+</div>
+<p class="subtle">登録済みの枠とお客様の予約はそのまま残ります。曜日の設定は履歴に保存されます。</p>
+<div class="dialog-footer"><button type="button" id="lesson-back" class="quiet">設定を直す</button><button type="submit" id="lesson-save">この内容で一括登録</button></div>
+</div>
 <p id="lesson-error" class="error" role="alert"></p>
 </form></section></div>
 </main></body></html>
