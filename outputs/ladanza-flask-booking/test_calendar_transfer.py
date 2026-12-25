@@ -70,6 +70,8 @@ class MemoryCalendar:
             raise http_error(412)
         if method == 'get':
             return deepcopy(previous)
+        if cid == SOURCE and method in {'insert', 'update', 'patch'} and args['body'].get('visibility') == 'private':
+            raise http_error(403)  # Existing source calendar uses writerWithoutPrivateAccess.
         if method == 'insert':
             if args['body']['id'] in self.data[cid] and self.data[cid][args['body']['id']].get('status') != 'cancelled':
                 raise http_error(409)
