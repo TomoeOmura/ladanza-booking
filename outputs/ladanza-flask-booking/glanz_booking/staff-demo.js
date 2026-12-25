@@ -17,6 +17,7 @@ if (new URLSearchParams(location.search).get('demo') === '1') {
       {id:id(),slot_id:slots[10].id,name:'練習用のお客様 B',party_size:1,memo:'',version:1,status:'confirmed',source:'staff',history:[]}
     ];
     const requests = new Map();
+    let bulkHistory = [];
     const count = sid => bookings.filter(b=>b.slot_id===sid&&b.status==='confirmed').reduce((n,b)=>n+b.party_size,0);
     const detail = b => ({...b,...Object.fromEntries(['menu','instructor','starts_at','session'].map(k=>[k,slots.find(s=>s.id===b.slot_id)[k]])),line_linked:false});
     function change(b, action, before) {b.history.push({at:new Date().toISOString(),actor:'練習中のスタッフ',action,before,after:{slot_id:b.slot_id,name:b.name,party_size:b.party_size,memo:b.memo,status:b.status}});b.version++;}
@@ -33,6 +34,28 @@ if (new URLSearchParams(location.search).get('demo') === '1') {
         else {const b={id:id(),slot_id:body.slot_id,name:body.name,party_size:body.party_size,memo:body.memo,status:'confirmed',source:'staff',version:0,history:[]};change(b,'予約を追加',null);bookings.push(b);requests.set(body.request_id,b.id);}
         return {ok:true,calendar_synced:true};
       }
+      if(path==='/api/admin/bulk-lessons/history')return structuredClone({history:bulkHistory});
+      if((path==='/api/admin/bulk-lessons/preview'||path==='/api/admin/bulk-lessons')&&method==='POST'){
+        const pending=[],dates=[],end=new Date(body.to+'T00:00:00Z');let skipped_past=0,excluded_days=0,created=0,existing=0;
+        for(let day=new Date(body.from+'T00:00:00Z');day<=end;day.setUTCDate(day.getUTCDate()+1)){
+          const date=day.toISOString().slice(0,10),rows=body.weekdays[String((day.getUTCDay()+6)%7)]||[],times=[];let added=0,known=0;
+          if(body.excluded_dates.includes(date)){if(rows.length)excluded_days++;continue;}
+          for(const row of [...rows].sort((a,b)=>a.time.localeCompare(b.time))){
+            const starts_at=date+'T'+row.time+':00+09:00';if(new Date(starts_at)<=new Date()){skipped_past++;continue;}
+            times.push(row.time);if(slots.some(s=>s.menu==='個人レッスン 30分'&&s.instructor===body.instructor&&s.starts_at===starts_at))known++;
+            else{added++;pending.push({menu:'個人レッスン 30分',instructor:body.instructor,starts_at,duration:30,capacity:1,enabled:true,session:{}});}
+          }
+          if(times.length)dates.push({date,times,created:added,existing:known});created+=added;existing+=known;
+        }
+        if(!dates.length)throw Error('登録できる枠がありません。期間・曜日・除外日を確認してください（過去の時間は登録しません）。');
+        if(created+existing>1500)throw Error('1回に登録できる枠は1500枠までです。期間を短くしてください。');
+        const result={instructor:body.instructor,from:body.from,to:body.to,days:dates.length,dates,created,existing,total:created+existing,skipped_past,excluded_days};
+        if(path==='/api/admin/bulk-lessons'){
+          for(const slot of pending)slots.push({id:id(),...slot});
+          if(!bulkHistory.some(h=>JSON.stringify(h.configuration)===JSON.stringify(body))){bulkHistory.unshift({id:id(),created_at:new Date(Date.now()+9*3600000).toISOString().replace('Z','+09:00'),actor:'練習中のスタッフ',total:result.total,configuration:structuredClone(body)});const count={};bulkHistory=bulkHistory.filter(h=>{const teacher=h.configuration.instructor;count[teacher]=(count[teacher]||0)+1;return count[teacher]<=10;});}
+        }
+        return result;
+      }
       if(path==='/api/admin/lesson-days'&&method==='POST'){
         let created=0,existing=0;
         for(const item of body.days){const start=new Date(item.date+'T'+item.start+':00+09:00'),end=new Date(item.date+'T'+item.end+':00+09:00');for(let time=start;time<end;time=new Date(time.getTime()+30*60000)){const hour=String(new Date(time.getTime()+9*3600000).getUTCHours()).padStart(2,'0'),minute=String(time.getUTCMinutes()).padStart(2,'0'),starts_at=item.date+'T'+hour+':'+minute+':00+09:00';if(slots.some(s=>s.instructor===body.instructor&&s.menu==='個人レッスン 30分'&&s.starts_at===starts_at))existing++;else{slots.push({id:id(),menu:'個人レッスン 30分',instructor:body.instructor,starts_at,duration:30,capacity:1,enabled:true,session:{}});created++;}}}
@@ -46,3 +69,4 @@ if (new URLSearchParams(location.search).get('demo') === '1') {
     }};
   })();
 }
+

@@ -24,13 +24,15 @@ Calendar projections update the name, date, party size and staff memo while reta
 
 Validation: `python -m unittest discover -p 'test_*.py'`; `node tests/glanz-ui.cjs`; `node tests/glanz-staff-ui.cjs` with jsdom in the test environment. Password/session references: https://werkzeug.palletsprojects.com/en/stable/utils/#werkzeug.security.generate_password_hash and https://itsdangerous.palletsprojects.com/en/stable/timed/ (checked 2026-12-24).
 
-## Monthly lesson availability (2026-12-24)
+## Bulk lesson availability (2026-12-25)
 
-In the 予約枠 tab, **1か月の受付日を登録** opens a month calendar for one teacher. Select individual dates or whole weekdays, apply a common start/end time, and optionally adjust the hours for each selected day. A separate review lists all selected dates, hours and the count of new/existing 30-minute slots before saving. This creates availability, not customer reservations.
+In the 予約枠 tab, **予約枠の一括登録** follows the owner's Pochico reference photos: choose the teacher's lesson menu, date range (今月/来月 shortcuts), excluded dates, and separate start-time rows for Monday through Sunday. Each private lesson is 30 minutes with capacity one. Noncontiguous times support lunch breaks. Desktop displays seven columns; narrower screens switch between weekday tabs. The old per-date monthly endpoint remains compatible, but the primary UI uses weekday patterns.
 
-`POST /glanz/api/admin/lesson-days` accepts one month and up to 31 distinct days. The server validates dates, future times, half-hour boundaries and teacher access. All slots are added in one compare-and-swap transaction. Existing slots (including closed slots and notes) and bookings are preserved; repeats add no duplicates. One full month may contain more than the older 500-slot form limit. Newly created slot IDs are retained across the final pre-launch Pochico import, including any later staff stop settings. Staff can prepare availability while customer/desk booking writes remain disabled. The practice adapter implements the same calendar flow entirely in memory.
+`POST /api/admin/bulk-lessons/preview` validates and counts the selected dates without writes. It returns every day's start times and counts for new/existing slots, excluded dates that matched the pattern, and elapsed times. `POST /api/admin/bulk-lessons` adds only missing future slots; it preserves existing closed slots, notes, capacity and reservations and recalculates counts at save time. Date ranges are limited to 366 days and 1,500 future slots per request. Repeated requests do not duplicate slots or history. Current staff access is rechecked on every compare-and-swap attempt. No customer bookings or messages are created.
 
-Validation includes `python -m unittest test_glanz_lesson_days` and `node tests/glanz-lesson-days-ui.cjs` in addition to the existing suites.
+`GET /api/admin/bulk-lessons/history` provides the latest ten successful configurations per teacher, scoped to the logged-in staff member. Loading a history entry copies weekday/time rows only, leaving the newly selected date range and exclusions unchanged. Saved configurations include the period, exclusions, normalized weekday pattern, total, time and operator. Pre-launch imports retain both the staff-created lesson slots (including later closure settings) and this history. The isolated practice adapter supports preview, save and history in memory only; reloading resets practice data.
+
+Validation: `python -m pytest -q`; `node tests/glanz-lesson-days-ui.cjs` (jsdom). Coverage includes disjoint times, excluded days, Sunday mapping, leap dates, elapsed times, history reuse and bounds, preservation of booked/closed slots, idempotence, staff scope, concurrent changes and migration retention. No actual schedule is inferred from the reference photos.
 
 ## Customer flow
 
@@ -54,3 +56,4 @@ Current verified rules (Pochico admin, 2026-12-24): Tomoe closes five hours befo
 The booking state has a conservative size limit and fails closed when it needs archival. Admin slot creation and closure are provided; cancellation is soft and retains audit data. The system does not send scheduled reminders (none were configured in the source). Existing Pochico legacy cancellation links do not automatically redirect to the replacement.
 
 Sources: Pochico owner admin read 2026-12-24; Google Calendar conditional modification documentation https://developers.google.com/workspace/calendar/api/guides/version-resources ; LINE provider-specific identity documentation https://developers.line.biz/ja/docs/messaging-api/getting-user-ids/ .
+
